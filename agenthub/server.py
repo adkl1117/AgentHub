@@ -231,6 +231,9 @@ class Hub:
             "calls": self.store.calls(200),
             "comms": self.store.comms(100),
             "tokens_today": self.store.token_totals(midnight),
+            "tokens": {"today": self.store.token_totals(midnight),
+                       "week": self.store.token_totals(now - 7 * 86400),
+                       "all": self.store.token_totals(0)},
             "quota": self.quota.get(),
             "limits": self.limits.get(),
         }
