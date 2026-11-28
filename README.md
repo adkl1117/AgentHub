@@ -48,6 +48,19 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 
 这些配置文件本身在 C 盘用户目录里，因为它们属于各个工具，我们只往里加几行。
 
+## 控制台能看到什么
+
+- **指挥关系**：用嵌套的圈表示，外圈包含内圈，就是外圈在调用内圈。
+- **沟通**：按聊天的样子显示。▼ 表示上级下达，▲ 表示下级汇报，可以按团队筛选。消息正文读后就删了，这里只显示职责和结果摘要。
+- **token**：从各家输出里读出每次调用花的 token，汇总成今日用量，已完成的调用也会逐条显示。Claude 和 Antigravity 读 JSON 里的 `usage`；Codex 读结尾的 `tokens used`，这一项是我的猜测。
+- **额度**：
+  - DeepSeek 余额：用官方的 `/user/balance` 接口查，需要先设置 `DEEPSEEK_API_KEY`。
+  - Claude 的 5 小时和每周限额：来自官方状态栏，配置方法见 `config/snippets/claude-code.md`。
+  - Codex 的 5 小时和每周限额：从本机 `~/.codex/sessions` 会话记录里读，字段位置是我的猜测。
+  - Antigravity：官方没有提供查询接口，请在 agy 里输入 `/usage` 查看。
+
+各家的登录令牌一律不读取，也不调用非公开接口。
+
 ## MCP 工具一览
 
 | 工具 | 作用 |

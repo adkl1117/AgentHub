@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ class RunResult:
     status: str      # done | failed | timeout
     output: str      # 子 agent 的最终回复（给调用方看）
     stderr: str = ""
+    tokens: int | None = None  # 本次消耗的 token；拿不到时为 None
 
 
 def _resolve(exe: str) -> str:
@@ -68,6 +70,41 @@ def parse_output(spec: dict, stdout: str, outfile: str) -> str:
     return stdout.strip()
 
 
+_USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+               "cache_read_input_tokens", "prompt_tokens", "completion_tokens")
+
+
+def _sum_usage(u) -> int | None:
+    if not isinstance(u, dict):
+        return None
+    if isinstance(u.get("total_tokens"), (int, float)):
+        return int(u["total_tokens"])
+    vals = [u[k] for k in _USAGE_KEYS if isinstance(u.get(k), (int, float))]
+    return int(sum(vals)) if vals else None
+
+
+def parse_tokens(stdout: str, stderr: str) -> int | None:
+    """尽量从输出里找 token 用量。
+    - claude -p --output-format json：顶层 usage（官方格式）
+    - agy -p --output-format json：顶层 usage（官方文档有此字段，内部键名为猜测）
+    - codex exec：结尾打印 "tokens used: N"（猜测）
+    """
+    text = (stdout or "").strip()
+    for cand in (text, text.splitlines()[-1] if text else ""):
+        try:
+            data = json.loads(cand)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            n = _sum_usage(data.get("usage"))
+            if n is not None:
+                return n
+    m = re.findall(r"tokens used[:\s]*([\d,]+)", f"{stdout}\n{stderr}", re.IGNORECASE)
+    if m:
+        return int(m[-1].replace(",", ""))
+    return None
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     if sys.platform == "win32":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
@@ -95,11 +132,13 @@ def run_agent(spec: dict, prompt: str, cwd: str, write: bool, timeout_s: float,
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
             stdout, stderr = proc.communicate()
-            return RunResult("timeout", parse_output(spec, stdout or "", outfile), stderr or "")
+            return RunResult("timeout", parse_output(spec, stdout or "", outfile), stderr or "",
+                             parse_tokens(stdout or "", stderr or ""))
         text = parse_output(spec, stdout or "", outfile)
+        tokens = parse_tokens(stdout or "", stderr or "")
         if proc.returncode != 0:
-            return RunResult("failed", text or (stderr or "").strip()[-2000:], stderr or "")
-        return RunResult("done", text, stderr or "")
+            return RunResult("failed", text or (stderr or "").strip()[-2000:], stderr or "", tokens)
+        return RunResult("done", text, stderr or "", tokens)
     finally:
         try:
             os.remove(outfile)

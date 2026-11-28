@@ -76,3 +76,40 @@ def test_timeout(hub, tmp_path):
         assert res["status"] == "timeout"
     hub.s.default_timeout_min = 0
     asyncio.run(go())
+
+
+def test_tokens_recorded(hub, tmp_path):
+    async def go():
+        main = hub.register("claude", "主控")["agent_id"]
+        r = await hub.call(main, "fake", "写函数", "x", str(tmp_path))
+        await hub.result(r["call_id"], wait_sec=20)
+        assert hub.store.call(r["call_id"])["tokens"] == 1500
+        assert hub.snapshot()["tokens_today"] == {"fake": 1500}
+    asyncio.run(go())
+
+
+def test_parse_tokens_variants():
+    from agenthub.runner import parse_tokens
+    assert parse_tokens('{"usage": {"total_tokens": 42}}', "") == 42
+    assert parse_tokens("hello", "tokens used: 12,345") == 12345
+    assert parse_tokens("hello", "") is None
+
+
+def test_codex_limits_from_session_file(tmp_path):
+    import json as _j
+    from agenthub.limits import read_codex_limits
+    d = tmp_path / "sessions" / "2026" / "11" / "28"
+    d.mkdir(parents=True)
+    ev = {"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
+        "primary": {"used_percent": 23.0, "window_minutes": 300, "resets_at": 9999999999},
+        "secondary": {"used_percent": 41.5, "window_minutes": 10080, "resets_at": 9999999999}}}}
+    (d / "rollout-x.jsonl").write_text('{"type":"session_meta"}\n' + _j.dumps(ev) + "\n")
+    r = read_codex_limits(tmp_path)
+    assert r["five_hour"]["used"] == 23.0 and r["seven_day"]["used"] == 41.5
+
+
+def test_claude_limits_update(hub):
+    hub.limits.update_claude({"five_hour": {"used_percentage": 12, "resets_at": 9999999999},
+                              "seven_day": {"used_percentage": 55, "resets_at": 9999999999}})
+    lim = hub.snapshot()["limits"]["claude"]
+    assert lim["five_hour"]["used"] == 12 and lim["seven_day"]["used"] == 55

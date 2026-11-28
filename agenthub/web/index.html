@@ -26,36 +26,89 @@
           padding: 10px 16px; min-width: 120px; }
   .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
   .stat span { color: var(--muted); font-size: 12px; }
-  main { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.5fr);
+  main { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(460px, 2fr);
          gap: 18px; padding: 18px 28px 28px; }
   @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
             padding: 14px 16px; min-width: 0; }
   section h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
-  .agent { border-left: 4px solid var(--muted); padding: 8px 10px; margin: 0 0 8px;
-           background: color-mix(in srgb, var(--panel) 92%, var(--ink)); border-radius: 6px; }
-  .agent.sub { margin-left: 22px; }
-  .agent .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .agent .id { font-family: Consolas, monospace; font-size: 12px; color: var(--muted); }
-  .agent .resp { margin-top: 2px; }
-  .agent .note { color: var(--muted); font-size: 12px; }
-  .tag { font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid currentColor; }
-  .st-working { color: var(--ok); } .st-waiting { color: var(--warn); }
-  .st-idle { color: var(--muted); } .st-done { color: var(--muted); } .st-failed { color: var(--bad); }
-  .st-timeout { color: var(--bad); } .st-running { color: var(--ok); }
-  .p-claude { border-color: var(--claude); } .p-codex { border-color: var(--codex); }
-  .p-codex-deepseek { border-color: var(--deepseek); } .p-antigravity { border-color: var(--antigravity); }
-  .pname { font-weight: 600; }
+  .wide { grid-column: 1 / -1; }
+  .mono { font-family: Consolas, monospace; font-size: 12px; }
+  .empty { color: var(--muted); padding: 10px 0; }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; }
+  .st-working, .st-running { color: var(--ok); } .st-waiting { color: var(--warn); }
+  .st-idle, .st-done { color: var(--muted); } .st-failed, .st-timeout { color: var(--bad); }
+  .c-claude { --pc: var(--claude); } .c-codex { --pc: var(--codex); }
+  .c-codex-deepseek { --pc: var(--deepseek); } .c-antigravity { --pc: var(--antigravity); }
+  .avatar { width: 34px; height: 34px; border-radius: 50%; flex: none; display: grid; place-items: center;
+            background: var(--pc, var(--muted)); color: #fff; font-weight: 700; font-size: 13px; }
+  .avatar.sub { width: 28px; height: 28px; font-size: 11px; background: transparent;
+                color: var(--pc, var(--muted)); border: 2px solid var(--pc, var(--muted)); }
+
+  /* 指挥关系：嵌套包含图 */
+  .region { position: relative; border-radius: 18px; padding: 30px 12px 12px; margin: 0 0 12px;
+            background: color-mix(in srgb, var(--pc) 9%, var(--panel));
+            border: 2px solid color-mix(in srgb, var(--pc) 55%, var(--panel)); }
+  .region .region { border-radius: 14px; margin: 10px 0 0; padding: 26px 10px 10px;
+                    background: color-mix(in srgb, var(--pc) 13%, var(--panel)); border-style: solid; border-width: 1.5px; }
+  .region > .label { position: absolute; top: 7px; left: 12px; right: 10px; display: flex; gap: 6px; align-items: center;
+                     font-size: 13px; white-space: nowrap; overflow: hidden; }
+  .region > .label b { color: var(--pc); }
+  .region > .resp { font-size: 13px; }
+  .region > .meta { font-size: 11px; color: var(--muted); }
+  .region.waiting { border-style: dashed; }
+  .crown { font-size: 11px; font-weight: 700; color: #fff; background: var(--pc); padding: 1px 8px; border-radius: 99px; }
+  /* 历史表里的小号嵌套关系 */
+  .nest { display: inline-flex; align-items: center; gap: 5px; padding: 2px 3px 2px 9px; border-radius: 99px; font-size: 12px;
+          background: color-mix(in srgb, var(--pc) 12%, var(--panel)); border: 1.5px solid color-mix(in srgb, var(--pc) 60%, var(--panel)); white-space: nowrap; }
+  .nest .in { padding: 1px 8px; border-radius: 99px; background: var(--panel);
+              border: 1.5px solid color-mix(in srgb, var(--pc2) 70%, var(--panel)); color: var(--pc2); font-weight: 600; }
+  .nest b { color: var(--pc); }
+  .q { font-size: 12px; color: var(--muted); }
+  .stat small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+  /* 沟通（对话式） */
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .chip { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 99px; cursor: pointer;
+          border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  .chip.on { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+  .chat { max-height: 520px; overflow: auto; padding-right: 4px; }
+  .msg { display: flex; gap: 10px; margin: 10px 0; align-items: flex-start; }
+  .msg .body { max-width: 78%; }
+  .msg .head { font-size: 12px; color: var(--muted); margin-bottom: 3px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .msg .head b { color: var(--ink); }
+  .bubble { padding: 8px 12px; border-radius: 4px 12px 12px 12px; line-height: 1.55;
+            background: color-mix(in srgb, var(--pc) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--pc) 35%, var(--panel)); }
+  .msg.down .bubble { border-left: 4px solid var(--pc); }
+  .msg.up { flex-direction: row-reverse; }
+  .msg.up .head { justify-content: flex-end; }
+  .msg.up .bubble { border-radius: 12px 4px 12px 12px; background: var(--panel); border-right: 4px solid var(--pc); }
+  .dir { font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 4px; }
+  .dir.down { color: #fff; background: var(--ink); }
+  .dir.up { color: var(--ink); border: 1px solid var(--ink); }
+  .dir.peer { color: var(--muted); border: 1px dashed var(--muted); }
+  .bubble .k { font-weight: 600; }
+  .bubble .hint { color: var(--muted); font-size: 12px; }
+  .daysep { text-align: center; color: var(--muted); font-size: 11px; margin: 12px 0 4px; }
+
+  /* 限额 */
+  .limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; padding: 12px 28px 0; }
+  .lim { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+  .lim h3 { margin: 0 0 6px; font-size: 13px; display: flex; gap: 8px; align-items: center; }
+  .lim h3 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--pc); }
+  .lim .row { display: grid; grid-template-columns: 44px 1fr 46px; gap: 8px; align-items: center; font-size: 12px; margin: 4px 0; }
+  .lim .bar { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
+  .lim .bar i { display: block; height: 100%; background: var(--pc); border-radius: 99px; }
+  .lim .bar i.hot { background: var(--warn); } .lim .bar i.full { background: var(--bad); }
+  .lim .rs { font-size: 11px; color: var(--muted); }
+  .lim .hint { font-size: 12px; color: var(--muted); }
+
+  /* 历史表 */
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 8px;
        border-bottom: 1px solid var(--line); white-space: nowrap; }
   td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  td.mono, .mono { font-family: Consolas, monospace; font-size: 12px; }
   td.sum { max-width: 420px; }
-  .empty { color: var(--muted); padding: 10px 0; }
-  .timeline { max-height: 320px; overflow: auto; font-size: 12px; }
-  .timeline div { padding: 3px 0; border-bottom: 1px dashed var(--line); }
-  .wide { grid-column: 1 / -1; }
   .filter { float: right; font-size: 12px; }
   .filter input { font: inherit; padding: 2px 6px; border: 1px solid var(--line);
                   background: var(--bg); color: var(--ink); border-radius: 6px; }
@@ -67,17 +120,19 @@
   <span id="live" class="live">实时</span>
 </header>
 <div class="stats" id="stats"></div>
+<div class="limits" id="limits"></div>
 <main>
   <section>
-    <h2>正在工作的 agent</h2>
-    <div id="active"></div>
+    <h2>指挥关系 <span class="mono">（外圈包含内圈 = 外圈在调用内圈）</span></h2>
+    <div id="chain"></div>
   </section>
   <section>
-    <h2>沟通时间线 <span class="mono">（只记时间和方向，不存内容）</span></h2>
-    <div id="comms" class="timeline"></div>
+    <h2>沟通 <span class="mono">（▼ 上级下达 · ▲ 下级汇报；正文阅后即删，只显示职责和结果摘要）</span></h2>
+    <div class="chips" id="chips"></div>
+    <div id="chat" class="chat"></div>
   </section>
   <section class="wide">
-    <h2>调用历史
+    <h2>已完成的调用
       <span class="filter"><input id="q" placeholder="按职责/平台/agent 过滤"></span>
     </h2>
     <div id="calls"></div>
@@ -86,66 +141,125 @@
 <script>
 const PNAME = { "claude": "Claude Code", "codex": "Codex", "codex-deepseek": "Codex · DeepSeek",
                 "antigravity": "Antigravity" };
+const PINIT = { "claude": "C", "codex": "X", "codex-deepseek": "D", "antigravity": "A" };
 const SNAME = { working: "工作中", waiting: "等待中", idle: "空闲", done: "已完成", failed: "失败",
                 running: "运行中", timeout: "超时" };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const t = ts => ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "";
 const hm = ts => ts ? new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "";
+const day = ts => new Date(ts * 1000).toLocaleDateString("zh-CN");
 const dur = (a, b) => { if (!a) return ""; const s = Math.max(0, Math.round((b || Date.now() / 1000) - a));
   return s < 60 ? s + " 秒" : s < 3600 ? Math.floor(s / 60) + " 分 " + (s % 60) + " 秒" : (s / 3600).toFixed(1) + " 小时"; };
 const pname = p => PNAME[p] || p;
+const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
 const tag = st => `<span class="tag st-${esc(st)}">${esc(SNAME[st] || st)}</span>`;
+const avatar = a => `<div class="avatar ${a && a.role === "sub" ? "sub" : ""}">${esc(PINIT[a?.platform] || "?")}</div>`;
+let team = "";   // 当前选中的团队（主 agent id），空=全部
+let last = null;
 
-function agentCard(a, now, isSub) {
-  return `<div class="agent p-${esc(a.platform)} ${isSub ? "sub" : ""}">
-    <div class="top"><span class="pname">${esc(pname(a.platform))}</span>
-      <span class="tag">${a.role === "main" ? "主 agent" : "子 agent"}</span>${tag(a.status)}
-      <span class="id">${esc(a.id)} · 已 ${dur(a.started_at, now)}</span></div>
-    <div class="resp">${esc(a.responsibility)}</div>
-    ${a.note ? `<div class="note">${esc(a.note)}</div>` : ""}
-  </div>`;
+function rootOf(id, A) { let a = A[id], guard = 0; while (a && a.parent_id && A[a.parent_id] && guard++ < 10) a = A[a.parent_id]; return a ? a.id : id; }
+function isAncestor(up, id, A) { let a = A[id], guard = 0; while (a && a.parent_id && guard++ < 10) { if (a.parent_id === up) return true; a = A[a.parent_id]; } return false; }
+
+const PVAR = p => p === "codex-deepseek" ? "deepseek" : p;
+function renderChain(s, A) {
+  const active = s.agents.filter(a => a.active);
+  const kids = {};
+  active.forEach(a => { if (a.parent_id) (kids[a.parent_id] ||= []).push(a); });
+  const ids = new Set(active.map(a => a.id));
+  const roots = active.filter(a => !a.parent_id || !ids.has(a.parent_id));
+  const region = a => `<div class="region c-${esc(a.platform)} ${a.status === "waiting" ? "waiting" : ""}">
+      <div class="label"><b>${esc(pname(a.platform))}</b>${a.role === "main" ? `<span class="crown">主控</span>` : ""}${tag(a.status)}</div>
+      <div class="resp">${esc(a.responsibility)}</div>
+      <div class="meta mono">${esc(a.id)} · 已 ${dur(a.started_at, s.now)}${a.note ? " · " + esc(a.note) : ""}</div>
+      ${(kids[a.id] || []).map(region).join("")}
+    </div>`;
+  document.getElementById("chain").innerHTML = roots.length ? roots.map(region).join("")
+    : `<div class="empty">现在没有 agent 在工作</div>`;
+}
+
+function renderChat(s, A) {
+  const roots = [...new Set(s.comms.map(c => rootOf(c.from_id, A)))].filter(id => A[id]);
+  document.getElementById("chips").innerHTML = [["", "全部"]].concat(roots.map(id => [id, `${pname(A[id].platform)} 的团队 · ${A[id].responsibility.slice(0, 12)}`]))
+    .map(([id, l]) => `<button class="chip ${team === id ? "on" : ""}" data-team="${esc(id)}">${esc(l)}</button>`).join("");
+  const rows = s.comms.slice().reverse().filter(c => !team || rootOf(c.from_id, A) === team);
+  const el = document.getElementById("chat");
+  const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
+  let lastDay = "";
+  el.innerHTML = rows.length ? rows.map(c => {
+    const f = A[c.from_id] || { platform: "", id: c.from_id }, to = A[c.to_id] || { platform: "", id: c.to_id };
+    const dir = isAncestor(c.from_id, c.to_id, A) ? "down" : isAncestor(c.to_id, c.from_id, A) ? "up" : "peer";
+    const dl = { down: "▼ 下达", up: "▲ 汇报", peer: "↔ 平级" }[dir];
+    let text;
+    if (c.kind === "call") text = `<span class="k">派活：</span>${esc(c.responsibility || "")}`;
+    else if (c.kind === "result") text = `<span class="k">交回结果</span> ${tag(c.call_status || "done")}<br>${esc(c.summary || "")}`;
+    else text = `<span class="k">传话</span> <span class="hint">· ${c.chars} 字 · 内容已由对方读取，平台不留存</span>`;
+    const d = day(c.at), sep = d !== lastDay ? `<div class="daysep">${d}</div>` : ""; lastDay = d;
+    return `${sep}<div class="msg ${dir === "up" ? "up" : dir} c-${esc(f.platform)}">${avatar(f)}
+      <div class="body"><div class="head"><b>${esc(pname(f.platform) || f.id)}</b><span class="mono">${esc(f.id)}</span>
+        <span class="dir ${dir}">${dl}</span><span>→ ${esc(pname(to.platform) || to.id)}</span><span class="mono">${hm(c.at)}</span></div>
+        <div class="bubble">${text}</div></div></div>`;
+  }).join("") : `<div class="empty">还没有沟通记录</div>`;
+  if (stick) el.scrollTop = el.scrollHeight;
+}
+
+function untilStr(ts, now) {
+  if (!ts) return ""; const m = Math.max(0, Math.round((ts - now) / 60));
+  return m < 60 ? `${m} 分钟后重置` : m < 1440 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分后重置` : `${new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 重置`;
+}
+function renderLimits(s) {
+  const L = s.limits || {};
+  const card = (p, name) => {
+    const v = L[p] || {};
+    const row = (k, label) => { const w = v[k]; if (!w) return "";
+      const u = Math.min(100, w.used); const cls = u >= 90 ? "full" : u >= 70 ? "hot" : "";
+      return `<div class="row"><span>${label}</span><div class="bar"><i class="${cls}" style="width:${u}%"></i></div><b>${u.toFixed(0)}%</b></div>
+              <div class="rs">${w.stale ? "已重置，等待新数据" : "已用 · " + untilStr(w.resets_at, s.now)}</div>`; };
+    const body = row("five_hour", "5 小时") + row("seven_day", "每周");
+    return `<div class="lim c-${p}"><h3><span class="dot"></span>${name}${v.source ? `<span class="rs">来自 ${esc(v.source)} · ${hm(v.at)}</span>` : ""}</h3>
+      ${body || `<div class="hint">${esc(v.hint || "暂无数据")}</div>`}</div>`;
+  };
+  document.getElementById("limits").innerHTML =
+    card("claude", "Claude Code 限额") + card("codex", "Codex 限额") + card("antigravity", "Antigravity 限额");
 }
 
 function render(s) {
+  renderLimits(s);
+  const A = Object.fromEntries(s.agents.map(a => [a.id, a]));
+  renderChain(s, A);
+  renderChat(s, A);
   const active = s.agents.filter(a => a.active);
-  const byParent = {};
-  active.forEach(a => { (byParent[a.parent_id || ""] ||= []).push(a); });
-  const ids = new Set(active.map(a => a.id));
-  const roots = active.filter(a => !a.parent_id || !ids.has(a.parent_id));
-  const tree = (a, depth) => agentCard(a, s.now, depth > 0) +
-    (byParent[a.id] || []).map(c => tree(c, depth + 1)).join("");
-  document.getElementById("active").innerHTML =
-    roots.length ? roots.map(a => tree(a, 0)).join("") : `<div class="empty">现在没有 agent 在工作</div>`;
-
-  const dayAgo = s.now - 86400;
-  const done = s.calls.filter(c => c.status === "done").length;
-  const finished = s.calls.filter(c => c.status !== "running").length;
+  const finishedCalls = s.calls.filter(c => c.status !== "running");
+  const done = finishedCalls.filter(c => c.status === "done").length;
+  const tk = s.tokens_today || {};
+  const tkTotal = Object.values(tk).reduce((x, y) => x + y, 0);
+  const tkBreak = Object.entries(tk).map(([p, n]) => `${pname(p)} ${fmtTok(n)}`).join(" · ") || "暂无可统计的调用";
+  const ds = (s.quota || {}).deepseek;
+  const dsVal = !ds ? "…" : ds.error ? "—" : (ds.balances || []).map(b => `${b.total} ${b.currency === "CNY" ? "元" : b.currency}`).join(" / ") || "—";
+  const dsNote = !ds ? "查询中" : ds.error ? ds.error : (ds.available === false ? "余额不足，不可用" : "每 5 分钟刷新");
   document.getElementById("stats").innerHTML = [
     [active.filter(a => a.role === "main").length, "在岗主 agent"],
     [active.filter(a => a.role === "sub").length, "在岗子 agent"],
     [s.calls.filter(c => c.status === "running").length, "进行中的调用"],
-    [s.calls.filter(c => c.started_at > dayAgo).length, "近 24 小时调用"],
-    [finished ? Math.round(100 * done / finished) + "%" : "—", "已结束调用的成功率"],
-  ].map(([v, l]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("");
-
-  const kind = { message: "传话", call: "派活", result: "交回结果" };
-  document.getElementById("comms").innerHTML = s.comms.length ? s.comms.map(c =>
-    `<div><span class="mono">${hm(c.at)}</span> <span class="mono">${esc(c.from_id)}</span> → <span class="mono">${esc(c.to_id)}</span> · ${kind[c.kind] || esc(c.kind)}${c.chars ? ` · ${c.chars} 字` : ""}</div>`
-  ).join("") : `<div class="empty">还没有沟通记录</div>`;
+    [fmtTok(tkTotal), "今日子 agent 消耗 token", tkBreak],
+    [dsVal, "DeepSeek 余额", dsNote],
+    [finishedCalls.length ? Math.round(100 * done / finishedCalls.length) + "%" : "—", "成功率"],
+  ].map(([v, l, n]) => `<div class="stat"><b>${v}</b><span>${l}</span>${n ? `<small>${esc(n)}</small>` : ""}</div>`).join("");
 
   const q = document.getElementById("q").value.trim().toLowerCase();
-  const rows = s.calls.filter(c => !q || [c.responsibility, c.platform, pname(c.platform), c.caller_id, c.callee_id, c.summary]
+  const rows = finishedCalls.filter(c => !q || [c.responsibility, c.platform, pname(c.platform), c.caller_id, c.callee_id, c.summary]
     .some(x => String(x || "").toLowerCase().includes(q)));
+  const nest = c => { const p = (A[c.caller_id] || {}).platform || "";
+    return `<span class="nest c-${esc(p)}" style="--pc2: var(--${esc(PVAR(c.platform))})" title="${esc(c.caller_id)} 调用 ${esc(c.callee_id)}">
+      <b>${esc(pname(p) || c.caller_id)}</b><span class="in">${esc(pname(c.platform))}</span></span>`; };
   document.getElementById("calls").innerHTML = rows.length ? `<table>
-    <tr><th>开始时间</th><th>调用方 → 子 agent</th><th>平台</th><th>职责</th><th>状态</th><th>用时</th><th>完成了什么</th></tr>
-    ${rows.map(c => `<tr><td class="mono">${t(c.started_at)}</td>
-      <td class="mono">${esc(c.caller_id)} → ${esc(c.callee_id)}</td><td>${esc(pname(c.platform))}</td>
+    <tr><th>完成时间</th><th>调用关系</th><th>职责</th><th>状态</th><th>用时</th><th>token</th><th>完成了什么</th></tr>
+    ${rows.map(c => `<tr><td class="mono">${t(c.ended_at)}</td><td>${nest(c)}</td>
       <td>${esc(c.responsibility)}</td><td>${tag(c.status)}</td><td>${dur(c.started_at, c.ended_at)}</td>
+      <td class="mono">${c.tokens == null ? "—" : fmtTok(c.tokens)}</td>
       <td class="sum">${esc(c.summary)}</td></tr>`).join("")}</table>`
-    : `<div class="empty">还没有调用记录</div>`;
+    : `<div class="empty">还没有已完成的调用</div>`;
 }
 
-let last = null;
 async function tick() {
   const live = document.getElementById("live");
   try {
@@ -155,6 +269,9 @@ async function tick() {
   } catch (e) { live.className = "live off"; live.textContent = "连接中断，重试中"; }
 }
 document.getElementById("q").addEventListener("input", () => last && render(last));
+document.getElementById("chips").addEventListener("click", e => {
+  const b = e.target.closest(".chip"); if (!b) return; team = b.dataset.team; last && render(last);
+});
 tick(); setInterval(tick, 2000);
 </script>
 </body>

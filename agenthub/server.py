@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
+import threading
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from mcp.server.mcpserver import MCPServer
 
 from .config import Settings, load_agents
+from .limits import Limits
 from .runner import RunResult, run_agent
 from .store import Store
 
@@ -27,6 +31,46 @@ INSTRUCTIONS = (
     "传话用 hub_send/hub_inbox（只写结论，<=2000字）；派活用 hub_call 再 hub_result；"
     "子 agent 完成时 hub_done(summary<=500字)。详细准则见 agenthub-protocol skill。"
 )
+
+
+class Quota:
+    """剩余额度。目前只有 DeepSeek 提供查询接口（GET /user/balance），每 5 分钟查一次。
+    Claude Code、Codex(ChatGPT 订阅)、Antigravity 没有公开的剩余额度接口，前端显示"无法查询"。"""
+
+    TTL = 300
+
+    def __init__(self) -> None:
+        self._cache: dict[str, Any] = {}
+        self._at = 0.0
+        self._lock = threading.Lock()
+
+    def get(self) -> dict[str, Any]:
+        if time.time() - self._at > self.TTL and self._lock.acquire(blocking=False):
+            self._at = time.time()
+            threading.Thread(target=self._refresh, daemon=True).start()
+        return self._cache
+
+    def _refresh(self) -> None:
+        try:
+            key = os.environ.get("DEEPSEEK_API_KEY")
+            if not key:
+                self._cache = {"deepseek": {"error": "未设置 DEEPSEEK_API_KEY"}}
+                return
+            req = urllib.request.Request("https://api.deepseek.com/user/balance",
+                                         headers={"Authorization": f"Bearer {key}",
+                                                  "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                data = json.loads(r.read().decode())
+            infos = data.get("balance_infos") or []
+            self._cache = {"deepseek": {
+                "available": data.get("is_available"),
+                "balances": [{"currency": i.get("currency"), "total": i.get("total_balance")}
+                             for i in infos],
+                "at": time.time()}}
+        except Exception as e:  # 网络错误不影响主流程
+            self._cache = {"deepseek": {"error": f"查询失败：{type(e).__name__}"}}
+        finally:
+            self._lock.release()
 
 
 def _clip(text: str, n: int) -> str:
@@ -44,6 +88,8 @@ class Hub:
         self.events: dict[str, asyncio.Event] = {}
         self.tasks: set[asyncio.Task] = set()
         self.allow_write = os.environ.get("AGENTHUB_ALLOW_WRITE") == "1"
+        self.quota = Quota()
+        self.limits = Limits()
 
     # ---------- 工具实现 ----------
     def register(self, platform: str, responsibility: str, role: str = "main",
@@ -140,7 +186,7 @@ class Hub:
                     res = RunResult("failed", f"AgentHub 内部错误：{e}")
             sub = self.store.agent(sub_id) or {}
             summary = sub.get("summary") or _clip(res.output, self.s.max_summary_chars)
-            self.store.finish_call(call_id, res.status, summary, res.output)
+            self.store.finish_call(call_id, res.status, summary, res.output, res.tokens)
             self.store.set_status(sub_id, "done" if res.status == "done" else "failed",
                                   note=res.status, summary=summary)
             caller = self.store.agent(caller_id)
@@ -177,11 +223,16 @@ class Hub:
     # ---------- 前端用 ----------
     def snapshot(self) -> dict[str, Any]:
         agents = self.store.agents(active_only=False)
+        now = time.time()
+        midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
         return {
-            "now": time.time(),
+            "now": now,
             "agents": agents[:200],
             "calls": self.store.calls(200),
             "comms": self.store.comms(100),
+            "tokens_today": self.store.token_totals(midnight),
+            "quota": self.quota.get(),
+            "limits": self.limits.get(),
         }
 
 
@@ -231,6 +282,18 @@ def build_server(hub: Hub) -> MCPServer:
     @mcp.custom_route("/api/state", methods=["GET"], include_in_schema=False)
     async def state(request: Request) -> Response:
         return JSONResponse(hub.snapshot())
+
+    @mcp.custom_route("/api/limits/claude", methods=["POST"], include_in_schema=False)
+    async def claude_limits(request: Request) -> Response:
+        if request.client and request.client.host not in ("127.0.0.1", "::1", "localhost"):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "bad json"}, status_code=400)
+        if isinstance(body, dict):
+            hub.limits.update_claude(body)
+        return JSONResponse({"ok": True})
 
     return mcp
 

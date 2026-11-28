@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS calls (
     status TEXT NOT NULL,            -- running | done | failed | timeout
     summary TEXT NOT NULL DEFAULT '',
     output TEXT,                     -- 子 agent 完整输出，取走一次后清空
+    tokens INTEGER,                  -- 本次调用消耗的 token（拿不到为 NULL）
     started_at REAL NOT NULL,
     ended_at REAL
 );
@@ -45,7 +46,8 @@ CREATE TABLE IF NOT EXISTS comms (
     from_id TEXT NOT NULL,
     to_id TEXT NOT NULL,
     kind TEXT NOT NULL,              -- message | call | result
-    chars INTEGER NOT NULL DEFAULT 0
+    chars INTEGER NOT NULL DEFAULT 0,
+    call_id TEXT                     -- call/result 对应的调用
 );
 CREATE TABLE IF NOT EXISTS mailbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -75,6 +77,12 @@ class Store:
         self._lock = threading.Lock()
         with self._lock:
             self._db.executescript(SCHEMA)
+            cols = {r[1] for r in self._db.execute("PRAGMA table_info(comms)")}
+            if "call_id" not in cols:
+                self._db.execute("ALTER TABLE comms ADD COLUMN call_id TEXT")
+            cols = {r[1] for r in self._db.execute("PRAGMA table_info(calls)")}
+            if "tokens" not in cols:
+                self._db.execute("ALTER TABLE calls ADD COLUMN tokens INTEGER")
             self._db.execute("PRAGMA journal_mode=WAL")
 
     # ---- 内部工具 ----
@@ -144,9 +152,10 @@ class Store:
         return out
 
     # ---- mailbox / comms ----
-    def log_comm(self, from_id: str, to_id: str, kind: str, chars: int = 0) -> None:
-        self._x("INSERT INTO comms(at, from_id, to_id, kind, chars) VALUES(?,?,?,?,?)",
-                (time.time(), from_id, to_id, kind, chars))
+    def log_comm(self, from_id: str, to_id: str, kind: str, chars: int = 0,
+                 call_id: str | None = None) -> None:
+        self._x("INSERT INTO comms(at, from_id, to_id, kind, chars, call_id) VALUES(?,?,?,?,?,?)",
+                (time.time(), from_id, to_id, kind, chars, call_id))
 
     def send(self, from_id: str, to_id: str, text: str) -> None:
         self._x("INSERT INTO mailbox(to_id, from_id, text, at) VALUES(?,?,?,?)",
@@ -172,7 +181,12 @@ class Store:
         return row["n"] if row else 0
 
     def comms(self, limit: int = 100) -> list[dict[str, Any]]:
-        return self._all("SELECT * FROM comms ORDER BY id DESC LIMIT ?", (limit,))
+        """沟通记录（新到旧），附带调用的职责/摘要，供前端画成对话。"""
+        return self._all(
+            """SELECT m.id, m.at, m.from_id, m.to_id, m.kind, m.chars, m.call_id,
+                      c.responsibility, c.summary, c.status AS call_status
+               FROM comms m LEFT JOIN calls c ON c.id = m.call_id
+               ORDER BY m.id DESC LIMIT ?""", (limit,))
 
     # ---- calls ----
     def start_call(self, caller_id: str, callee_id: str, platform: str,
@@ -181,15 +195,16 @@ class Store:
         self._x("""INSERT INTO calls(id, caller_id, callee_id, platform, responsibility, status,
                                      started_at) VALUES(?,?,?,?,?, 'running', ?)""",
                 (cid, caller_id, callee_id, platform, responsibility, time.time()))
-        self.log_comm(caller_id, callee_id, "call")
+        self.log_comm(caller_id, callee_id, "call", call_id=cid)
         return cid
 
-    def finish_call(self, call_id: str, status: str, summary: str, output: str) -> None:
-        self._x("UPDATE calls SET status=?, summary=?, output=?, ended_at=? WHERE id=?",
-                (status, summary, output, time.time(), call_id))
+    def finish_call(self, call_id: str, status: str, summary: str, output: str,
+                    tokens: int | None = None) -> None:
+        self._x("UPDATE calls SET status=?, summary=?, output=?, tokens=?, ended_at=? WHERE id=?",
+                (status, summary, output, tokens, time.time(), call_id))
         c = self.call(call_id)
         if c:
-            self.log_comm(c["callee_id"], c["caller_id"], "result", len(output))
+            self.log_comm(c["callee_id"], c["caller_id"], "result", len(output), call_id=call_id)
 
     def call(self, call_id: str) -> dict[str, Any] | None:
         return self._one("SELECT * FROM calls WHERE id=?", (call_id,))
@@ -201,8 +216,13 @@ class Store:
         self._x("UPDATE calls SET output=NULL WHERE id=?", (call_id,))
         return c["output"]
 
+    def token_totals(self, since: float) -> dict[str, int]:
+        rows = self._all("""SELECT platform, SUM(tokens) AS n FROM calls
+                            WHERE tokens IS NOT NULL AND started_at >= ? GROUP BY platform""", (since,))
+        return {r["platform"]: int(r["n"]) for r in rows}
+
     def calls(self, limit: int = 200) -> list[dict[str, Any]]:
         return self._all(
             """SELECT id, caller_id, callee_id, platform, responsibility, status, summary,
-                      started_at, ended_at FROM calls ORDER BY started_at DESC LIMIT ?""",
+                      tokens, started_at, ended_at FROM calls ORDER BY started_at DESC LIMIT ?""",
             (limit,))

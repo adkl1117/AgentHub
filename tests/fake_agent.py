@@ -10,4 +10,5 @@ if "FAIL" in task:
     print("boom", file=sys.stderr)
     sys.exit(3)
 agent_id = next((p.split("=", 1)[1] for p in task.replace("，", " ").split() if p.startswith("agent_id=")), "?")
-print(json.dumps({"result": f"done by {agent_id}: {task.splitlines()[-1]}"}))
+print(json.dumps({"result": f"done by {agent_id}: {task.splitlines()[-1]}",
+                  "usage": {"input_tokens": 1200, "output_tokens": 300}}))
