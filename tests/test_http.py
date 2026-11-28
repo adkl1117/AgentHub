@@ -1,0 +1,84 @@
+"""端到端：真起一个 HTTP 服务，用 MCP 客户端调工具，再检查前端接口。"""
+import asyncio
+import json
+import socket
+import threading
+import time
+import urllib.request
+
+import uvicorn
+
+from agenthub.server import build_app
+
+
+def _free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+
+def test_mcp_over_http(hub, tmp_path):
+    from mcp.client.client import Client
+
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(build_app(hub), host="127.0.0.1", port=port,
+                                           log_level="error"))
+    th = threading.Thread(target=server.run, daemon=True)
+    th.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+
+    def data(res):
+        if res.structured_content is not None:
+            sc = res.structured_content
+            return sc.get("result", sc) if isinstance(sc, dict) and set(sc) == {"result"} else sc
+        return json.loads(res.content[0].text)
+
+    async def go():
+        async with Client(f"http://127.0.0.1:{port}/mcp") as c:
+            names = {t.name for t in (await c.list_tools()).tools}
+            assert {"hub_register", "hub_send", "hub_inbox", "hub_call", "hub_result",
+                    "hub_done", "hub_status", "hub_agents"} <= names
+            me = data(await c.call_tool("hub_register", {"platform": "claude", "responsibility": "主控"}))
+            aid = me["agent_id"]
+            r = data(await c.call_tool("hub_call", {"caller_id": aid, "platform": "fake",
+                                                    "responsibility": "写函数", "task": "做 X",
+                                                    "cwd": str(tmp_path)}))
+            res = data(await c.call_tool("hub_result", {"call_id": r["call_id"], "wait_sec": 20}))
+            assert res["status"] == "done"
+            data(await c.call_tool("hub_send", {"from_id": aid, "to_id": aid, "text": "hi"}))
+            box = data(await c.call_tool("hub_inbox", {"agent_id": aid}))
+            assert box["messages"][0]["text"] == "hi"
+    try:
+        asyncio.run(go())
+        st = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state").read())
+        assert len(st["calls"]) == 1 and st["calls"][0]["status"] == "done"
+        assert "output" not in st["calls"][0]
+        html = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
+        assert "AgentHub 控制台" in html
+    finally:
+        server.should_exit = True
+        th.join(5)
+
+
+def test_token_guard(hub):
+    import urllib.error
+    hub.s.token = "secret"
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(build_app(hub), host="127.0.0.1", port=port, log_level="error"))
+    th = threading.Thread(target=server.run, daemon=True); th.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/mcp", data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req)
+            assert False, "should be 401"
+        except urllib.error.HTTPError as e:
+            assert e.code == 401
+        assert urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state").status == 200
+    finally:
+        server.should_exit = True; th.join(5)

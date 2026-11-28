@@ -1,0 +1,36 @@
+{
+  "_说明": "每个可被调用的 agent 平台怎么启动。cmd=基础命令，readonly_args/write_args=只读或可写时追加的参数，tail=放在最后的参数。prompt_via=stdin 表示任务从标准输入传入，arg 表示替换 {prompt}。parse=text | json:<字段> | file（读 {outfile}）。标了 GUESS 的参数需要在你电脑上用 --help 核对。",
+  "claude": {
+    "cmd": ["claude", "-p", "--output-format", "json"],
+    "readonly_args": ["--allowedTools", "Read,Grep,Glob,LS,mcp__agenthub"],
+    "write_args": ["--allowedTools", "Read,Grep,Glob,LS,Edit,Write,mcp__agenthub", "--permission-mode", "acceptEdits"],
+    "prompt_via": "stdin",
+    "parse": "json:result"
+  },
+  "codex": {
+    "_GUESS": "codex exec 的 --sandbox / --output-last-message / 末尾 '-' 读 stdin 需核对",
+    "cmd": ["codex", "exec", "--skip-git-repo-check", "--output-last-message", "{outfile}"],
+    "readonly_args": ["--sandbox", "read-only"],
+    "write_args": ["--sandbox", "workspace-write"],
+    "tail": ["-"],
+    "prompt_via": "stdin",
+    "parse": "file"
+  },
+  "codex-deepseek": {
+    "_GUESS": "同上；-p deepseek 指 ~/.codex/config.toml 里的 [profiles.deepseek]",
+    "cmd": ["codex", "exec", "-p", "deepseek", "--skip-git-repo-check", "--output-last-message", "{outfile}"],
+    "readonly_args": ["--sandbox", "read-only"],
+    "write_args": ["--sandbox", "workspace-write"],
+    "tail": ["-"],
+    "prompt_via": "stdin",
+    "parse": "file"
+  },
+  "antigravity": {
+    "_说明": "无头模式下需要审批的操作会被自动拒绝（官方文档），所以默认就是只读。可写需要 --dangerously-skip-permissions，权限过大，默认不开。",
+    "cmd": ["agy", "-p", "{prompt}", "--output-format", "json"],
+    "readonly_args": [],
+    "write_args": [],
+    "prompt_via": "arg",
+    "parse": "json:response"
+  }
+}

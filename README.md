@@ -1,0 +1,83 @@
+# AgentHub：多 coding agent 互通平台
+
+让 **Claude Code、Codex（可切 DeepSeek）、Antigravity** 在同一台 Windows 电脑上互相传话、互相派活。
+
+- 平台**只负责传话**和**代为启动子 agent**。
+- 平台只存三样东西：**谁担任什么职责**、**完成了什么**、**什么时候沟通**。消息正文被读走后立即删除，子 agent 的完整输出取走一次后清空。
+- 各 agent 怎么沟通、怎么省 token、怎么自己做记录，写在 skill [`skills/agenthub-protocol/SKILL.md`](skills/agenthub-protocol/SKILL.md) 里。
+- 自带网页控制台，实时显示在岗 agent、职责、沟通时间线和历史调用。
+
+```
+Claude Code ─┐                       ┌─> claude -p ...
+Codex ───────┼─ MCP (HTTP) ─> AgentHub ─┼─> codex exec ...（可用 DeepSeek 配置档）
+Antigravity ─┘   127.0.0.1:8765      └─> agy -p ...
+                    │
+                    ├─ D:\AgentHub\data\hub.db（职责 / 成果 / 时间）
+                    └─ http://127.0.0.1:8765/ 控制台
+```
+
+## 安装（全部放在 D 盘）
+
+```powershell
+cd D:\
+git clone https://github.com/adkl1117/Cross_Platform_Organizer.git AgentHub
+cd D:\AgentHub
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+`install.ps1` 会做这些事：
+
+- 在 `D:\AgentHub\.venv` 建虚拟环境并安装依赖，pip 缓存也放在 `D:\AgentHub\.cache`。
+- 建好 `data\` 和 `logs\` 目录。
+- 把 skill 复制到三个工具各自的 skills 目录。
+- 检查 `claude`、`codex`、`agy` 三个命令能不能用。
+
+它**不会**改动三个工具的配置文件。
+
+## 启动
+
+双击 `start.bat`，然后用浏览器打开 <http://127.0.0.1:8765/>。
+
+## 把 AgentHub 接进三个工具
+
+| 工具 | 说明 |
+|---|---|
+| Claude Code | [`config/snippets/claude-code.md`](config/snippets/claude-code.md)：一条 `claude mcp add` 命令 |
+| Codex + DeepSeek | 把 [`config/snippets/codex-config.toml`](config/snippets/codex-config.toml) 追加到 `%USERPROFILE%\.codex\config.toml`，并设置环境变量 `DEEPSEEK_API_KEY` |
+| Antigravity | [`config/snippets/antigravity.md`](config/snippets/antigravity.md)：合并进 `%USERPROFILE%\.gemini\config\mcp_config.json` |
+
+这些配置文件本身在 C 盘用户目录里，因为它们属于各个工具，我们只往里加几行。
+
+## MCP 工具一览
+
+| 工具 | 作用 |
+|---|---|
+| `hub_register` | 主 agent 登记自己，拿到 `agent_id` |
+| `hub_status` | 更新状态和一句话备注，顺便返回未读消息数 |
+| `hub_agents` | 看谁在岗、负责什么，以及可以调用哪些平台 |
+| `hub_send` / `hub_inbox` | 传话和收信。单条不超过 2000 字，读后删除 |
+| `hub_call` | 派一个子 agent（`claude` / `codex` / `codex-deepseek` / `antigravity`），立刻返回 `call_id` |
+| `hub_result` | 查结果，可以等最多 `wait_sec` 秒 |
+| `hub_done` | 子 agent 交差，写"完成了什么"（不超过 500 字） |
+
+## 安全默认值
+
+- **只监听本机**：服务只绑定 `127.0.0.1`。设置环境变量 `AGENTHUB_TOKEN` 后，`/mcp` 需要带 `Authorization: Bearer` 头。
+- **子 agent 默认只读**：要让子 agent 写文件，需要启动前设置 `AGENTHUB_ALLOW_WRITE=1`。
+- **防止互相调用失控**：调用最多 2 层，同时最多运行 2 个子 agent，每次调用默认 10 分钟超时，超时会结束整个进程树。
+- **常用设置项**：上面这些限制在 `agenthub/config.py` 的 `Settings` 里修改。另外 `AGENTHUB_HOME` 是数据目录，默认 `D:\AgentHub`；`AGENTHUB_PORT` 是端口，默认 8765。
+
+## 命令参数需要核对的地方
+
+每个平台怎么启动写在 [`config/agents.json`](config/agents.json) 里。参数不对时只改这个文件，不用动代码。
+
+标了 `_GUESS` 的项目需要在你电脑上用 `codex exec --help` 核对，主要是 Codex 的 `--sandbox`、`--output-last-message` 和用 `-` 从标准输入读任务这几个参数。
+
+## 开发
+
+```bash
+pip install -e ".[test]"
+pytest -q
+```
+
+测试用 `tests/fake_agent.py` 模拟子 agent，不需要真的装三个工具。

@@ -1,0 +1,25 @@
+[project]
+name = "agenthub"
+version = "0.1.0"
+description = "本地多 coding agent 传话与调用平台（MCP）"
+requires-python = ">=3.10"
+dependencies = ["mcp>=2.3,<3", "uvicorn>=0.30", "starlette>=0.40"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+agenthub = "agenthub.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["agenthub"]
+
+[tool.setuptools.package-data]
+agenthub = ["web/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

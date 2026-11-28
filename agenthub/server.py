@@ -1,0 +1,276 @@
+"""AgentHub 服务：一个本地 MCP 服务（Streamable HTTP）+ 实时前端。
+
+平台只做三件事：传话（信箱）、代为启动子 agent、记录"谁担任什么职责、完成了什么、什么时候沟通"。
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+
+from mcp.server.mcpserver import MCPServer
+
+from .config import Settings, load_agents
+from .runner import RunResult, run_agent
+from .store import Store
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+INSTRUCTIONS = (
+    "AgentHub：多 agent 传话与调用。先 hub_register 拿 agent_id；状态变化用 hub_status；"
+    "传话用 hub_send/hub_inbox（只写结论，<=2000字）；派活用 hub_call 再 hub_result；"
+    "子 agent 完成时 hub_done(summary<=500字)。详细准则见 agenthub-protocol skill。"
+)
+
+
+def _clip(text: str, n: int) -> str:
+    text = (text or "").strip()
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+class Hub:
+    def __init__(self, settings: Settings, store: Store | None = None,
+                 agents: dict[str, dict] | None = None):
+        self.s = settings
+        self.store = store or Store(settings.db_path)
+        self.specs = agents if agents is not None else load_agents(settings.agents_file)
+        self.sem = asyncio.Semaphore(settings.max_concurrent)
+        self.events: dict[str, asyncio.Event] = {}
+        self.tasks: set[asyncio.Task] = set()
+        self.allow_write = os.environ.get("AGENTHUB_ALLOW_WRITE") == "1"
+
+    # ---------- 工具实现 ----------
+    def register(self, platform: str, responsibility: str, role: str = "main",
+                 agent_id: str | None = None) -> dict:
+        if agent_id and self.store.agent(agent_id):
+            a = self.store.agent(agent_id)
+            self.store.set_status(agent_id, "working", responsibility=responsibility)
+            return {"agent_id": agent_id, "role": a["role"], "parent_id": a["parent_id"]}
+        a = self.store.register(platform, _clip(responsibility, 200), role=role, agent_id=agent_id)
+        return {"agent_id": a["id"], "role": a["role"], "parent_id": None}
+
+    def status(self, agent_id: str, status: str, note: str = "",
+               responsibility: str | None = None) -> dict:
+        if status not in ("working", "waiting", "idle", "done", "failed"):
+            return {"error": "status 只能是 working|waiting|idle|done|failed"}
+        if not self.store.agent(agent_id):
+            return {"error": f"未知 agent_id {agent_id}，先 hub_register"}
+        self.store.set_status(agent_id, status, note=_clip(note, 200),
+                              responsibility=_clip(responsibility or "", 200) or None)
+        return {"ok": True, "inbox": self.store.pending_count(agent_id)}
+
+    def send(self, from_id: str, to_id: str, text: str) -> dict:
+        sender = self.store.agent(from_id)
+        if not sender:
+            return {"error": f"未知 from_id {from_id}"}
+        if to_id == "parent":
+            to_id = sender["parent_id"] or ""
+        if not self.store.agent(to_id):
+            return {"error": f"未知收件人 {to_id}"}
+        if len(text) > self.s.max_message_chars:
+            return {"error": f"消息超过 {self.s.max_message_chars} 字，请只发结论，细节写进自己的记录文件后发路径"}
+        self.store.send(from_id, to_id, text)
+        return {"ok": True}
+
+    def inbox(self, agent_id: str) -> dict:
+        msgs = self.store.take_inbox(agent_id)
+        return {"messages": [{"from": m["from_id"], "text": m["text"],
+                              "at": time.strftime("%H:%M:%S", time.localtime(m["at"]))}
+                             for m in msgs]}
+
+    def list_agents(self, active_only: bool = True) -> dict:
+        rows = self.store.agents(active_only=active_only)
+        return {"agents": [{"id": a["id"], "platform": a["platform"], "role": a["role"],
+                            "responsibility": a["responsibility"], "status": a["status"],
+                            "parent": a["parent_id"], "note": a["note"]} for a in rows[:50]],
+                "callable_platforms": sorted(self.specs)}
+
+    async def call(self, caller_id: str, platform: str, responsibility: str, task: str,
+                   cwd: str, write: bool = False, timeout_min: int | None = None) -> dict:
+        caller = self.store.agent(caller_id)
+        if not caller:
+            return {"error": f"未知 caller_id {caller_id}，先 hub_register"}
+        if platform not in self.specs:
+            return {"error": f"未知平台 {platform}，可选 {sorted(self.specs)}"}
+        if caller["depth"] + 1 > self.s.max_depth:
+            return {"error": f"调用层数超过 {self.s.max_depth}，请自己完成或交回上级"}
+        if not os.path.isdir(cwd):
+            return {"error": f"cwd 不存在：{cwd}"}
+        if write and not self.allow_write:
+            return {"error": "AgentHub 默认不允许子 agent 写文件；需要时由用户设置 AGENTHUB_ALLOW_WRITE=1"}
+        sub = self.store.register(platform, _clip(responsibility, 200), role="sub",
+                                  parent_id=caller_id, status="waiting")
+        call_id = self.store.start_call(caller_id, sub["id"], platform, sub["responsibility"])
+        self.store.set_status(caller_id, "waiting", note=f"等待 {sub['id']}")
+        self.events[call_id] = asyncio.Event()
+        timeout_s = 60 * (timeout_min or self.s.default_timeout_min)
+        t = asyncio.create_task(self._run(call_id, sub["id"], caller_id, platform, task, cwd,
+                                          write, timeout_s))
+        self.tasks.add(t)
+        t.add_done_callback(self.tasks.discard)
+        return {"call_id": call_id, "sub_agent_id": sub["id"]}
+
+    def _sub_prompt(self, sub_id: str, caller_id: str, platform: str, task: str) -> str:
+        a = self.store.agent(sub_id)
+        return (
+            f"[AgentHub] 你是子 agent，agent_id={sub_id}，平台={platform}，上级={caller_id}。\n"
+            f"职责：{a['responsibility'] if a else ''}\n"
+            "按 agenthub-protocol skill 工作：自己的过程记录写到 .agenthub/notes/<agent_id>.md；"
+            "需要问上级用 hub_send(to_id='parent')；结束前调用 hub_done(agent_id, summary<=500字)。"
+            "最终回复只写结论和产出文件路径。\n\n任务：\n" + task
+        )
+
+    async def _run(self, call_id: str, sub_id: str, caller_id: str, platform: str, task: str,
+                   cwd: str, write: bool, timeout_s: float) -> None:
+        try:
+            async with self.sem:
+                self.store.set_status(sub_id, "working", note="运行中")
+                prompt = self._sub_prompt(sub_id, caller_id, platform, task)
+                try:
+                    res = await asyncio.to_thread(
+                        run_agent, self.specs[platform], prompt, cwd, write, timeout_s,
+                        {"AGENTHUB_AGENT_ID": sub_id, "AGENTHUB_PARENT_ID": caller_id})
+                except Exception as e:  # 防止后台任务静默失败
+                    res = RunResult("failed", f"AgentHub 内部错误：{e}")
+            sub = self.store.agent(sub_id) or {}
+            summary = sub.get("summary") or _clip(res.output, self.s.max_summary_chars)
+            self.store.finish_call(call_id, res.status, summary, res.output)
+            self.store.set_status(sub_id, "done" if res.status == "done" else "failed",
+                                  note=res.status, summary=summary)
+            caller = self.store.agent(caller_id)
+            if caller and caller["status"] == "waiting":
+                self.store.set_status(caller_id, "working", note="")
+        finally:
+            ev = self.events.get(call_id)
+            if ev:
+                ev.set()
+
+    async def result(self, call_id: str, wait_sec: int = 0) -> dict:
+        c = self.store.call(call_id)
+        if not c:
+            return {"error": f"未知 call_id {call_id}"}
+        if c["status"] == "running" and wait_sec > 0 and call_id in self.events:
+            try:
+                await asyncio.wait_for(self.events[call_id].wait(), timeout=min(wait_sec, 300))
+            except asyncio.TimeoutError:
+                pass
+            c = self.store.call(call_id)
+        if c["status"] == "running":
+            return {"status": "running", "sub_agent_id": c["callee_id"]}
+        self.events.pop(call_id, None)
+        out = self.store.take_output(call_id)
+        return {"status": c["status"], "summary": c["summary"],
+                "output": out if out is not None else "(已取过，只保留摘要)"}
+
+    def done(self, agent_id: str, summary: str) -> dict:
+        if not self.store.agent(agent_id):
+            return {"error": f"未知 agent_id {agent_id}"}
+        self.store.set_status(agent_id, "done", summary=_clip(summary, self.s.max_summary_chars))
+        return {"ok": True}
+
+    # ---------- 前端用 ----------
+    def snapshot(self) -> dict[str, Any]:
+        agents = self.store.agents(active_only=False)
+        return {
+            "now": time.time(),
+            "agents": agents[:200],
+            "calls": self.store.calls(200),
+            "comms": self.store.comms(100),
+        }
+
+
+def build_server(hub: Hub) -> MCPServer:
+    mcp = MCPServer(name="agenthub", instructions=INSTRUCTIONS)
+
+    @mcp.tool(description="登记自己，返回 agent_id。role=main|sub；子 agent 用任务里给的 agent_id。")
+    def hub_register(platform: str, responsibility: str, role: str = "main",
+                     agent_id: str | None = None) -> dict:
+        return hub.register(platform, responsibility, role, agent_id)
+
+    @mcp.tool(description="更新自己的状态 working|waiting|idle|done|failed 和一句话备注；返回未读消息数。")
+    def hub_status(agent_id: str, status: str, note: str = "",
+                   responsibility: str | None = None) -> dict:
+        return hub.status(agent_id, status, note, responsibility)
+
+    @mcp.tool(description="给另一个 agent 传话。to_id 可写 'parent'。只发结论，<=2000字。")
+    def hub_send(from_id: str, to_id: str, text: str) -> dict:
+        return hub.send(from_id, to_id, text)
+
+    @mcp.tool(description="取走自己的未读消息（取后平台即删除正文）。")
+    def hub_inbox(agent_id: str) -> dict:
+        return hub.inbox(agent_id)
+
+    @mcp.tool(description="列出在岗 agent 及其职责，和可调用的平台。")
+    def hub_agents(active_only: bool = True) -> dict:
+        return hub.list_agents(active_only)
+
+    @mcp.tool(description="派一个子 agent 干活，立刻返回 call_id。platform 见 hub_agents。"
+                          "task 要自带完整上下文，cwd 为工作目录。之后用 hub_result 取结果。")
+    async def hub_call(caller_id: str, platform: str, responsibility: str, task: str, cwd: str,
+                       write: bool = False, timeout_min: int = 10) -> dict:
+        return await hub.call(caller_id, platform, responsibility, task, cwd, write, timeout_min)
+
+    @mcp.tool(description="查子 agent 结果；wait_sec>0 时最多等这么久（建议 50）。完整输出只返回一次。")
+    async def hub_result(call_id: str, wait_sec: int = 0) -> dict:
+        return await hub.result(call_id, wait_sec)
+
+    @mcp.tool(description="子 agent 完成时调用：summary 写完成了什么、产出在哪（<=500字）。")
+    def hub_done(agent_id: str, summary: str) -> dict:
+        return hub.done(agent_id, summary)
+
+    @mcp.custom_route("/", methods=["GET"], include_in_schema=False)
+    async def index(request: Request) -> Response:
+        return FileResponse(WEB_DIR / "index.html")
+
+    @mcp.custom_route("/api/state", methods=["GET"], include_in_schema=False)
+    async def state(request: Request) -> Response:
+        return JSONResponse(hub.snapshot())
+
+    return mcp
+
+
+def build_app(hub: Hub):
+    mcp = build_server(hub)
+    app = mcp.streamable_http_app(host=hub.s.host)
+    token = hub.s.token
+    if not token:
+        return app
+
+    async def guarded(scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith("/mcp"):
+            headers = dict(scope.get("headers") or [])
+            if headers.get(b"authorization", b"").decode() != f"Bearer {token}":
+                await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
+                return
+        await app(scope, receive, send)
+
+    return guarded
+
+
+def main() -> None:
+    import uvicorn
+
+    p = argparse.ArgumentParser(description="AgentHub 本地服务")
+    p.add_argument("--port", type=int)
+    p.add_argument("--home", help="数据目录，默认 D:\\AgentHub")
+    args = p.parse_args()
+    s = Settings()
+    if args.home:
+        s.home = Path(args.home)
+    if args.port:
+        s.port = args.port
+    s.log_dir.mkdir(parents=True, exist_ok=True)
+    hub = Hub(s)
+    print(f"AgentHub 已启动：MCP http://{s.host}:{s.port}/mcp  前端 http://{s.host}:{s.port}/")
+    print(f"数据库：{s.db_path}")
+    uvicorn.run(build_app(hub), host=s.host, port=s.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

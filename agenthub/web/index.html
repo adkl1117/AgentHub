@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentHub 控制台</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a64; --line: #e4e2da;
+    --claude: #c96442; --codex: #2f6f4f; --deepseek: #3b5bdb; --antigravity: #8a5cf5;
+    --ok: #2f8f5b; --warn: #c98a1b; --bad: #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161614; --panel: #1f1f1c; --ink: #ecebe6; --muted: #9a998f; --line: #33332e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 18px 28px 6px; }
+  header h1 { font-size: 20px; margin: 0; letter-spacing: .5px; }
+  header .live { color: var(--muted); font-size: 12px; }
+  header .live::before { content: "●"; color: var(--ok); margin-right: 6px; }
+  header .live.off::before { color: var(--bad); }
+  .stats { display: flex; gap: 12px; padding: 8px 28px 0; flex-wrap: wrap; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+          padding: 10px 16px; min-width: 120px; }
+  .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  main { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.5fr);
+         gap: 18px; padding: 18px 28px 28px; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+            padding: 14px 16px; min-width: 0; }
+  section h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
+  .agent { border-left: 4px solid var(--muted); padding: 8px 10px; margin: 0 0 8px;
+           background: color-mix(in srgb, var(--panel) 92%, var(--ink)); border-radius: 6px; }
+  .agent.sub { margin-left: 22px; }
+  .agent .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .agent .id { font-family: Consolas, monospace; font-size: 12px; color: var(--muted); }
+  .agent .resp { margin-top: 2px; }
+  .agent .note { color: var(--muted); font-size: 12px; }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid currentColor; }
+  .st-working { color: var(--ok); } .st-waiting { color: var(--warn); }
+  .st-idle { color: var(--muted); } .st-done { color: var(--muted); } .st-failed { color: var(--bad); }
+  .st-timeout { color: var(--bad); } .st-running { color: var(--ok); }
+  .p-claude { border-color: var(--claude); } .p-codex { border-color: var(--codex); }
+  .p-codex-deepseek { border-color: var(--deepseek); } .p-antigravity { border-color: var(--antigravity); }
+  .pname { font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 8px;
+       border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.mono, .mono { font-family: Consolas, monospace; font-size: 12px; }
+  td.sum { max-width: 420px; }
+  .empty { color: var(--muted); padding: 10px 0; }
+  .timeline { max-height: 320px; overflow: auto; font-size: 12px; }
+  .timeline div { padding: 3px 0; border-bottom: 1px dashed var(--line); }
+  .wide { grid-column: 1 / -1; }
+  .filter { float: right; font-size: 12px; }
+  .filter input { font: inherit; padding: 2px 6px; border: 1px solid var(--line);
+                  background: var(--bg); color: var(--ink); border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AgentHub 控制台</h1>
+  <span id="live" class="live">实时</span>
+</header>
+<div class="stats" id="stats"></div>
+<main>
+  <section>
+    <h2>正在工作的 agent</h2>
+    <div id="active"></div>
+  </section>
+  <section>
+    <h2>沟通时间线 <span class="mono">（只记时间和方向，不存内容）</span></h2>
+    <div id="comms" class="timeline"></div>
+  </section>
+  <section class="wide">
+    <h2>调用历史
+      <span class="filter"><input id="q" placeholder="按职责/平台/agent 过滤"></span>
+    </h2>
+    <div id="calls"></div>
+  </section>
+</main>
+<script>
+const PNAME = { "claude": "Claude Code", "codex": "Codex", "codex-deepseek": "Codex · DeepSeek",
+                "antigravity": "Antigravity" };
+const SNAME = { working: "工作中", waiting: "等待中", idle: "空闲", done: "已完成", failed: "失败",
+                running: "运行中", timeout: "超时" };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const t = ts => ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "";
+const hm = ts => ts ? new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "";
+const dur = (a, b) => { if (!a) return ""; const s = Math.max(0, Math.round((b || Date.now() / 1000) - a));
+  return s < 60 ? s + " 秒" : s < 3600 ? Math.floor(s / 60) + " 分 " + (s % 60) + " 秒" : (s / 3600).toFixed(1) + " 小时"; };
+const pname = p => PNAME[p] || p;
+const tag = st => `<span class="tag st-${esc(st)}">${esc(SNAME[st] || st)}</span>`;
+
+function agentCard(a, now, isSub) {
+  return `<div class="agent p-${esc(a.platform)} ${isSub ? "sub" : ""}">
+    <div class="top"><span class="pname">${esc(pname(a.platform))}</span>
+      <span class="tag">${a.role === "main" ? "主 agent" : "子 agent"}</span>${tag(a.status)}
+      <span class="id">${esc(a.id)} · 已 ${dur(a.started_at, now)}</span></div>
+    <div class="resp">${esc(a.responsibility)}</div>
+    ${a.note ? `<div class="note">${esc(a.note)}</div>` : ""}
+  </div>`;
+}
+
+function render(s) {
+  const active = s.agents.filter(a => a.active);
+  const byParent = {};
+  active.forEach(a => { (byParent[a.parent_id || ""] ||= []).push(a); });
+  const ids = new Set(active.map(a => a.id));
+  const roots = active.filter(a => !a.parent_id || !ids.has(a.parent_id));
+  const tree = (a, depth) => agentCard(a, s.now, depth > 0) +
+    (byParent[a.id] || []).map(c => tree(c, depth + 1)).join("");
+  document.getElementById("active").innerHTML =
+    roots.length ? roots.map(a => tree(a, 0)).join("") : `<div class="empty">现在没有 agent 在工作</div>`;
+
+  const dayAgo = s.now - 86400;
+  const done = s.calls.filter(c => c.status === "done").length;
+  const finished = s.calls.filter(c => c.status !== "running").length;
+  document.getElementById("stats").innerHTML = [
+    [active.filter(a => a.role === "main").length, "在岗主 agent"],
+    [active.filter(a => a.role === "sub").length, "在岗子 agent"],
+    [s.calls.filter(c => c.status === "running").length, "进行中的调用"],
+    [s.calls.filter(c => c.started_at > dayAgo).length, "近 24 小时调用"],
+    [finished ? Math.round(100 * done / finished) + "%" : "—", "已结束调用的成功率"],
+  ].map(([v, l]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("");
+
+  const kind = { message: "传话", call: "派活", result: "交回结果" };
+  document.getElementById("comms").innerHTML = s.comms.length ? s.comms.map(c =>
+    `<div><span class="mono">${hm(c.at)}</span> <span class="mono">${esc(c.from_id)}</span> → <span class="mono">${esc(c.to_id)}</span> · ${kind[c.kind] || esc(c.kind)}${c.chars ? ` · ${c.chars} 字` : ""}</div>`
+  ).join("") : `<div class="empty">还没有沟通记录</div>`;
+
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const rows = s.calls.filter(c => !q || [c.responsibility, c.platform, pname(c.platform), c.caller_id, c.callee_id, c.summary]
+    .some(x => String(x || "").toLowerCase().includes(q)));
+  document.getElementById("calls").innerHTML = rows.length ? `<table>
+    <tr><th>开始时间</th><th>调用方 → 子 agent</th><th>平台</th><th>职责</th><th>状态</th><th>用时</th><th>完成了什么</th></tr>
+    ${rows.map(c => `<tr><td class="mono">${t(c.started_at)}</td>
+      <td class="mono">${esc(c.caller_id)} → ${esc(c.callee_id)}</td><td>${esc(pname(c.platform))}</td>
+      <td>${esc(c.responsibility)}</td><td>${tag(c.status)}</td><td>${dur(c.started_at, c.ended_at)}</td>
+      <td class="sum">${esc(c.summary)}</td></tr>`).join("")}</table>`
+    : `<div class="empty">还没有调用记录</div>`;
+}
+
+let last = null;
+async function tick() {
+  const live = document.getElementById("live");
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    last = await r.json(); render(last);
+    live.className = "live"; live.textContent = "实时 · " + hm(last.now);
+  } catch (e) { live.className = "live off"; live.textContent = "连接中断，重试中"; }
+}
+document.getElementById("q").addEventListener("input", () => last && render(last));
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>

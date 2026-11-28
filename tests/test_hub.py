@@ -1,0 +1,78 @@
+import asyncio
+
+from agenthub.store import Store
+
+
+def test_mailbox_deletes_body_after_read(tmp_path):
+    st = Store(tmp_path / "h.db")
+    a = st.register("claude", "主控")
+    b = st.register("codex", "实现")
+    st.send(a["id"], b["id"], "[类型] 请求")
+    assert st.pending_count(b["id"]) == 1
+    msgs = st.take_inbox(b["id"])
+    assert msgs[0]["text"] == "[类型] 请求"
+    assert st.take_inbox(b["id"]) == []
+    # 只剩元数据
+    c = st.comms()[0]
+    assert (c["from_id"], c["to_id"], c["kind"], c["chars"]) == (a["id"], b["id"], "message", 7)
+
+
+def test_send_rules(hub):
+    a = hub.register("claude", "主控")["agent_id"]
+    assert "error" in hub.send(a, "nobody", "hi")
+    assert "error" in hub.send(a, a, "x" * 5000)
+    assert hub.send(a, a, "ok") == {"ok": True}
+
+
+def test_call_roundtrip(hub, tmp_path):
+    async def go():
+        main = hub.register("claude", "主控")["agent_id"]
+        r = await hub.call(main, "fake", "写函数", "实现 add()", str(tmp_path))
+        assert "call_id" in r
+        res = await hub.result(r["call_id"], wait_sec=20)
+        assert res["status"] == "done"
+        assert res["output"].startswith(f"done by {r['sub_agent_id']}")
+        again = await hub.result(r["call_id"])
+        assert again["output"].startswith("(已取过")
+        assert again["summary"]
+        sub = hub.store.agent(r["sub_agent_id"])
+        assert sub["role"] == "sub" and sub["parent_id"] == main and sub["status"] == "done"
+        assert hub.store.agent(main)["status"] == "working"
+    asyncio.run(go())
+
+
+def test_sub_summary_from_hub_done_wins(hub, tmp_path):
+    async def go():
+        main = hub.register("claude", "主控")["agent_id"]
+        r = await hub.call(main, "fake", "写函数", "x", str(tmp_path))
+        hub.done(r["sub_agent_id"], "实现了 add，见 a.py")
+        res = await hub.result(r["call_id"], wait_sec=20)
+        assert res["summary"] == "实现了 add，见 a.py"
+    asyncio.run(go())
+
+
+def test_failure_and_depth_and_write_guard(hub, tmp_path):
+    async def go():
+        main = hub.register("claude", "主控")["agent_id"]
+        r = await hub.call(main, "fake", "会失败", "FAIL", str(tmp_path))
+        res = await hub.result(r["call_id"], wait_sec=20)
+        assert res["status"] == "failed"
+        assert "error" in await hub.call(main, "fake", "x", "y", str(tmp_path), write=True)
+        assert "error" in await hub.call(main, "nope", "x", "y", str(tmp_path))
+        assert "error" in await hub.call(main, "fake", "x", "y", str(tmp_path / "missing"))
+        # 深度：main(0) -> s1(1) -> s2(2) -> 拒绝
+        s1 = hub.store.register("fake", "a", role="sub", parent_id=main)
+        s2 = hub.store.register("fake", "b", role="sub", parent_id=s1["id"])
+        assert s2["depth"] == 2
+        assert "error" in await hub.call(s2["id"], "fake", "c", "d", str(tmp_path))
+    asyncio.run(go())
+
+
+def test_timeout(hub, tmp_path):
+    async def go():
+        main = hub.register("claude", "主控")["agent_id"]
+        r = await hub.call(main, "fake", "慢", "SLEEP", str(tmp_path), timeout_min=0)
+        res = await hub.result(r["call_id"], wait_sec=20)
+        assert res["status"] == "timeout"
+    hub.s.default_timeout_min = 0
+    asyncio.run(go())

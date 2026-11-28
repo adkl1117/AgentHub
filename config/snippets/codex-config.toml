@@ -1,0 +1,24 @@
+# 追加到 %USERPROFILE%\.codex\config.toml（不要覆盖原文件）
+
+[mcp_servers.agenthub]
+url = "http://127.0.0.1:8765/mcp"
+# hub_result 会最多等 50 秒，默认 60 秒的工具超时够用；放宽一点更稳
+tool_timeout_sec = 120
+# 设了 AGENTHUB_TOKEN 时取消下一行注释
+# bearer_token_env_var = "AGENTHUB_TOKEN"
+# 【猜测】让 Codex 在无头模式下调用 hub_* 时不用人工确认；值的含义需核对
+default_tools_approval_mode = "approve"
+
+# ---------- DeepSeek（给 agents.json 里的 codex-deepseek 用） ----------
+# 来自 DeepSeek 官方 Codex 接入文档。官方示例把 Key 明文写在 experimental_bearer_token；
+# 这里改用 env_key 从环境变量 DEEPSEEK_API_KEY 读，避免明文。若你的 Codex 版本不认 env_key，再换回官方写法。
+[model_providers.deepseek]
+name = "deepseek"
+base_url = "https://api.deepseek.com/"
+wire_api = "responses"
+env_key = "DEEPSEEK_API_KEY"
+
+# 【猜测】Codex 的配置档（profile）写法；codex exec -p deepseek 会用它
+[profiles.deepseek]
+model = "deepseek-flash"
+model_provider = "deepseek"

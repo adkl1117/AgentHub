@@ -1,0 +1,88 @@
+---
+name: agenthub-protocol
+description: 通过 AgentHub（MCP 工具 hub_*）和其他 coding agent（Claude Code、Codex、DeepSeek、Antigravity）协作时使用：如何登记、派活、传话、汇报和做记录，并尽量少花 token。
+---
+
+# AgentHub 沟通准则
+
+AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担任什么职责、完成了什么、什么时候沟通。
+对话内容和工作过程**不在平台上保存**，每个 agent 自己记录。
+
+## 1. 角色
+
+- **主 agent**：直接和用户对话的那个。负责目标、拆分任务、派活、合并结果，最后向用户汇报。
+- **子 agent**：由 `hub_call` 启动，只做一件有边界的事，做完就结束。
+  任务开头的 `[AgentHub]` 行会给出你的 `agent_id` 和上级 id。
+- 子 agent 原则上自己完成，不再往下派活。确实需要时可以再派一层，平台最多允许 2 层。
+
+## 2. 生命周期
+
+| 时机 | 主 agent | 子 agent |
+|---|---|---|
+| 开始 | `hub_register(platform, responsibility)`，记住返回的 `agent_id` | 不用登记，直接用任务里给的 `agent_id` |
+| 状态变化 | `hub_status(agent_id, working/waiting/idle, note)` | 同左，只在阶段变化时更新 |
+| 有问题 | 问用户 | `hub_send(agent_id, "parent", ...)`，然后继续做不受影响的部分 |
+| 结束 | `hub_status(agent_id, "done")` | `hub_done(agent_id, summary)`，最终回复只写结论 |
+
+`platform` 填 `claude`、`codex`、`codex-deepseek` 或 `antigravity`。
+`responsibility` 用一句话写清楚，例如"实现登录接口并补单元测试"。
+
+## 3. 派活（主 agent）
+
+1. 先用 `hub_agents()` 看谁在岗、负责什么，避免重复派活。
+2. `hub_call(caller_id, platform, responsibility, task, cwd)` 会立刻返回 `call_id`。
+3. 等结果用 `hub_result(call_id, wait_sec=50)`，没完成就再调一次。不要用更短的间隔反复查。
+4. 完整输出只返回一次，需要留档就写进自己的记录文件。
+
+子 agent **看不到你的对话**，所以 `task` 要自带全部必要信息，按这个格式写：
+
+```
+目标：一句话
+背景：只写子 agent 必须知道的，其余给文件路径
+范围：可以改/读哪些文件；不能碰哪些
+完成标准：怎样算做完（例如 pytest tests/test_x.py 通过）
+交付：结论 + 改动文件列表；过程写进自己的记录
+```
+
+子 agent 默认**只读**。需要写文件时，由用户在 AgentHub 打开 `AGENTHUB_ALLOW_WRITE=1`，主 agent 再传 `write=true`。
+两个 agent 不要同时改同一个文件。在 `note` 里写清楚你正在改的文件。
+
+## 4. 传话格式
+
+所有 `hub_send` 和最终回复都用这个格式，每段只写 1 到 3 行：
+
+```
+[类型] 请求 | 回复 | 进度 | 阻塞 | 完成
+[要点] 结论本身，不写过程
+[需要] 对方要做的事；没有就写"无"
+[引用] 文件路径:行号（需要细节时让对方去读，不要贴全文）
+```
+
+## 5. 省 token 的规则
+
+- **只发结论，不发过程。** 推理、尝试和日志写进自己的记录文件，消息里只给路径。
+- **引用，不粘贴。** 代码、日志、长文档一律用 `路径:行号` 指过去。单条消息不超过 2000 字，超了平台会拒收。
+- **攒着问。** 把问题合在一条消息里，不要一个问题发一条。
+- **在自然节点查信箱。** 只在一个阶段结束时调用 `hub_inbox`，不要每一步都查。`hub_status` 返回的 `inbox` 数字为 0 时就不用查。
+- **不重复对方已经知道的事。** 回复时不复述对方的问题。
+- **汇报要短。** `hub_done` 的 summary 不超过 500 字，写"完成了什么、产出在哪、还剩什么"。
+
+## 6. 自己做记录
+
+每个 agent 在工作目录维护 `.agenthub/notes/<agent_id>.md`，平台不保存这些内容：
+
+```
+# <agent_id> · <平台> · <职责>
+## 决定      为什么这样做（一行一条）
+## 进度      已完成 / 进行中
+## 产出      改动或新建的文件
+## 待办/风险
+```
+
+想了解别的 agent 的详细现状，先看 `hub_agents()` 的职责和备注，再读对方的记录文件，不要发消息去问。
+
+## 7. 出错时
+
+- 子 agent 做不下去：发 `[类型] 阻塞` 给 parent，写明卡在哪、试过什么，然后 `hub_done` 说明未完成部分。不要瞎猜。
+- 调用返回 `failed` 或 `timeout`：主 agent 读 summary，决定缩小任务重派、换平台，或者自己做。同一个任务最多重派 1 次。
+- 收到层数超限的错误：自己完成，或者交回上级。
