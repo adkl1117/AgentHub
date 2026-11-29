@@ -113,3 +113,17 @@ def test_claude_limits_update(hub):
                               "seven_day": {"used_percentage": 55, "resets_at": 9999999999}})
     lim = hub.snapshot()["limits"]["claude"]
     assert lim["five_hour"]["used"] == 12 and lim["seven_day"]["used"] == 55
+
+
+def test_install_claude_statusline(tmp_path):
+    import importlib.util, json
+    spec = importlib.util.spec_from_file_location("isl", "scripts/install_claude_statusline.py")
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    f = tmp_path / "settings.json"
+    f.write_text(json.dumps({"model": "opus", "statusLine": {"type": "command", "command": "other.sh"}}))
+    assert "没有改动" in m.install(f)
+    m.install(f, force=True)
+    cfg = json.loads(f.read_text())
+    assert cfg["model"] == "opus" and "claude_statusline.py" in cfg["statusLine"]["command"]
+    assert cfg["statusLine"]["refreshInterval"] == 60 and (tmp_path / "settings.json.bak").exists()
+    assert "已写入" in m.install(f)  # 已是 AgentHub 的状态栏时可直接更新

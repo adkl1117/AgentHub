@@ -36,10 +36,10 @@ INSTRUCTIONS = (
 
 
 class Quota:
-    """剩余额度。目前只有 DeepSeek 提供查询接口（GET /user/balance），每 5 分钟查一次。
+    """剩余额度。目前只有 DeepSeek 提供查询接口（GET /user/balance），每分钟查一次。
     Claude Code、Codex(ChatGPT 订阅)、Antigravity 没有公开的剩余额度接口，前端显示"无法查询"。"""
 
-    TTL = 300
+    TTL = 60
 
     def __init__(self) -> None:
         self._cache: dict[str, Any] = {}

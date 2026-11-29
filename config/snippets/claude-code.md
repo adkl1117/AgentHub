@@ -16,13 +16,12 @@ Skill 位置：`%USERPROFILE%\.claude\skills\agenthub-protocol\SKILL.md`（insta
 
 ## 在控制台显示 Claude 的 5 小时 / 每周限额（可选）
 
-Claude Code 会把限额信息传给状态栏脚本（官方功能，仅 Pro/Max 订阅）。在 `%USERPROFILE%\.claude\settings.json` 里加：
+Claude Code 会把限额信息传给状态栏脚本（官方功能，仅 Pro/Max 订阅）。在 AgentHub 代码目录里运行一次：
 
-```json
-"statusLine": {
-  "type": "command",
-  "command": "D:\\AgentHub\\.venv\\Scripts\\python.exe D:\\AgentHub\\scripts\\claude_statusline.py"
-}
+```powershell
+.venv\Scripts\python scripts\install_claude_statusline.py
 ```
 
-之后 Claude Code 底部会显示 `模型 · 5h xx% · 周 xx%`，同时把数字推给 AgentHub 控制台。
+它会把 `statusLine` 写进 `%USERPROFILE%\.claude\settings.json`（原文件备份为 settings.json.bak），并设 `refreshInterval: 60`。之后只要有一个 Claude Code 窗口开着，状态栏每分钟重跑一次，底部显示 `模型 · 5h xx% · 周 xx%`，同时把数字推给控制台。Claude Code 全部关掉时，控制台保留最后一次的数字并标「数据较旧」。
+
+Codex 限额每分钟从本机会话记录重读一次，DeepSeek 余额每分钟查询一次。

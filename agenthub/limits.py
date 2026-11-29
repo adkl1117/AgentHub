@@ -68,11 +68,11 @@ def read_codex_limits(home: Path | None = None, max_files: int = 5) -> dict[str,
 
 
 class Limits:
-    CODEX_TTL = 60
+    CODEX_TTL = 60  # Codex 限额每分钟从本机会话记录重读一次
 
     def __init__(self) -> None:
         self._data: dict[str, Any] = {
-            "claude": {"hint": "在 Claude Code 里配置 AgentHub 状态栏后显示"},
+            "claude": {"hint": "运行 scripts\\install_claude_statusline.py 配置状态栏，打开 Claude Code 后显示"},
             "codex": {"hint": "用过一次 Codex 后显示"},
             "antigravity": {"hint": "没有官方查询接口，请在 agy 里输入 /usage 查看"},
         }

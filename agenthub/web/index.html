@@ -358,8 +358,11 @@ function renderLimits(s) {
       return `<div class="row"><span>${label}</span><div class="bar"><i class="${cls}" style="width:${u}%"></i></div><b>${u.toFixed(0)}%</b></div>
               <div class="rs">${w.stale ? "已重置，等待新数据" : "已用 · " + untilStr(w.resets_at, s.now)}</div>`; };
     const body = row("five_hour", "5 小时") + row("seven_day", "每周");
-    return `<div class="lim c-${p}"><h3><span class="dot"></span>${name}${v.source ? `<span class="rs">来自 ${esc(v.source)} · ${hm(v.at)}</span>` : ""}</h3>
-      ${body || `<div class="hint">${esc(v.hint || "暂无数据")}</div>`}</div>`;
+    const old = v.at && s.now - v.at > 600;
+    const src = v.source ? `<span class="rs">来自 ${esc(v.source)} · ${hm(v.at)}${old ? " · ⚠ 数据较旧" : ""}</span>` : "";
+    const tip = old && p === "claude" ? `<div class="rs">Claude Code 打开时每分钟更新；关着时保持最后一次的数字</div>` : "";
+    return `<div class="lim c-${p}"><h3><span class="dot"></span>${name}${src}</h3>
+      ${body || `<div class="hint">${esc(v.hint || "暂无数据")}</div>`}${tip}</div>`;
   };
   document.getElementById("limits").innerHTML =
     card("claude", "Claude Code 限额") + card("codex", "Codex 限额") + card("antigravity", "Antigravity 限额");
@@ -465,7 +468,7 @@ function render(s) {
   const done = finishedCalls.filter(c => c.status === "done").length;
   const ds = (s.quota || {}).deepseek;
   const dsVal = !ds ? "…" : ds.error ? "—" : (ds.balances || []).map(b => `${b.total} ${b.currency === "CNY" ? "元" : b.currency}`).join(" / ") || "—";
-  const dsNote = !ds ? "查询中" : ds.error ? ds.error : (ds.available === false ? "余额不足，不可用" : "每 5 分钟刷新");
+  const dsNote = !ds ? "查询中" : ds.error ? ds.error : (ds.available === false ? "余额不足，不可用" : "每分钟刷新 · " + hm(ds.at));
   document.getElementById("stats").innerHTML = [
     [active.filter(a => a.role === "main").length, "在岗主 agent"],
     [active.filter(a => a.role === "sub").length, "在岗子 agent"],
