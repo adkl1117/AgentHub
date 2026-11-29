@@ -75,6 +75,21 @@ class Quota:
             self._lock.release()
 
 
+# Antigravity 的模型档位；其余按具体模型 id 传（例如 gemini-4-hydrogen-xhigh、gemini-3.8-flash-high）
+MODEL_TIERS = ("flash_lite", "flash", "pro")
+_GEMINI4 = ("hydrogen", "carbon", "neon", "argon")
+
+
+def normalize_model(model: str) -> str:
+    """"hydrogen xhigh" / "hydrogen-xhigh" -> "gemini-4-hydrogen-xhigh"；档位和完整 id 原样返回。"""
+    m = "-".join((model or "").strip().lower().split())
+    if m.replace("-", "_") in MODEL_TIERS:
+        return m.replace("-", "_")
+    if m.split("-")[0] in _GEMINI4:
+        return "gemini-4-" + m
+    return m
+
+
 def _clip(text: str, n: int) -> str:
     text = (text or "").strip()
     return text if len(text) <= n else text[: n - 1] + "…"
@@ -103,6 +118,11 @@ class Hub:
 
     def bridge_online(self, platform: str) -> bool:
         return time.time() - self.bridge_seen.get(platform, 0) < self.BRIDGE_ONLINE_SEC
+
+    def available(self, platform: str) -> bool:
+        """现在能不能派活给这个平台：已配置，且桥接平台的桥接在线。"""
+        spec = self.specs.get(platform)
+        return bool(spec) and (spec.get("mode") != "bridge" or self.bridge_online(platform))
 
     def bridge_next(self, platform: str) -> dict | None:
         """桥接进程轮询：登记心跳并取走一个待办。"""
@@ -172,7 +192,7 @@ class Hub:
 
     async def call(self, caller_id: str, platform: str, responsibility: str, task: str,
                    cwd: str, write: bool = False, timeout_min: int | None = None,
-                   grant_write: bool = False) -> dict:
+                   grant_write: bool = False, model: str = "") -> dict:
         """grant_write 只由自动化中台按规则传入（规则 mode=pr，且 cwd 是工单的 worktree）；
         MCP 的 hub_call 仍然只认全局开关 AGENTHUB_ALLOW_WRITE。"""
         caller = self.store.agent(caller_id)
@@ -196,9 +216,13 @@ class Hub:
         self.store.set_status(caller_id, "waiting", note=f"等待 {sub['id']}")
         self.events[call_id] = asyncio.Event()
         timeout_s = 60 * (timeout_min or self.s.default_timeout_min)
-        runner = self._run_bridge if bridged else self._run
-        t = asyncio.create_task(runner(call_id, sub["id"], caller_id, platform, task, cwd,
-                                       write, timeout_s))
+        model = normalize_model(model)
+        if bridged:
+            coro = self._run_bridge(call_id, sub["id"], caller_id, platform, task, cwd,
+                                    write, timeout_s, model)
+        else:
+            coro = self._run(call_id, sub["id"], caller_id, platform, task, cwd, write, timeout_s)
+        t = asyncio.create_task(coro)
         self.tasks.add(t)
         t.add_done_callback(self.tasks.discard)
         return {"call_id": call_id, "sub_agent_id": sub["id"]}
@@ -239,15 +263,17 @@ class Hub:
                 ev.set()
 
     async def _run_bridge(self, call_id: str, sub_id: str, caller_id: str, platform: str,
-                          task: str, cwd: str, write: bool, timeout_s: float) -> None:
+                          task: str, cwd: str, write: bool, timeout_s: float,
+                          model: str = "") -> None:
         """不占并发名额（对方自己跑），只排队并等子 agent 的 hub_done。"""
         spec = self.specs[platform]
         prompt = self._sub_prompt(sub_id, caller_id, platform, task) + (
             f"\n\n工作目录：{cwd}（用绝对路径读文件）。"
-            "完成后务必先调用 agenthub 的 hub_done 交回结论，否则上级拿不到结果。")
+            + ("可以修改工作目录里的文件。" if write else "只读：不要修改任何文件。")
+            + "完成后务必先调用 agenthub 的 hub_done 交回结论，否则上级拿不到结果。")
         self.bridge_jobs.setdefault(platform, []).append({
             "call_id": call_id, "sub_agent_id": sub_id, "prompt": prompt, "cwd": cwd,
-            "model": spec.get("model", ""), "title": f"AgentHub {sub_id}"})
+            "model": model or spec.get("model", ""), "title": f"AgentHub {sub_id}"})
         status, output = "timeout", "超时：子 agent 没有在时限内调用 hub_done"
         deadline = time.monotonic() + timeout_s
         grace_until = None
@@ -371,10 +397,12 @@ def build_server(hub: Hub) -> MCPServer:
         return hub.list_agents(active_only)
 
     @mcp.tool(description="派一个子 agent 干活，立刻返回 call_id。platform 见 hub_agents。"
-                          "task 要自带完整上下文，cwd 为工作目录。之后用 hub_result 取结果。")
+                          "task 要自带完整上下文，cwd 为工作目录。之后用 hub_result 取结果。"
+                          "model 目前只对 antigravity 生效：flash_lite|flash|pro 或具体模型 id，留空用默认。")
     async def hub_call(caller_id: str, platform: str, responsibility: str, task: str, cwd: str,
-                       write: bool = False, timeout_min: int = 10) -> dict:
-        return await hub.call(caller_id, platform, responsibility, task, cwd, write, timeout_min)
+                       write: bool = False, timeout_min: int = 10, model: str = "") -> dict:
+        return await hub.call(caller_id, platform, responsibility, task, cwd, write, timeout_min,
+                              model=model)
 
     @mcp.tool(description="查子 agent 结果；wait_sec>0 时最多等这么久（建议 50）。完整输出只返回一次。")
     async def hub_result(call_id: str, wait_sec: int = 0) -> dict:

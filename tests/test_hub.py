@@ -171,11 +171,34 @@ def test_bridge_platform_roundtrip(tmp_path):
         res = await hub.result(r["call_id"], wait_sec=10)
         assert res["status"] == "done" and res["summary"] == "找到 3 个文件"
 
-        r2 = await hub.call(main, "ag", "会失败", "x", str(tmp_path))
+        r2 = await hub.call(main, "ag", "会失败", "x", str(tmp_path), model="hydrogen xhigh")
         await asyncio.sleep(0)
-        hub.bridge_next("ag")
+        assert hub.bridge_next("ag")["model"] == "gemini-4-hydrogen-xhigh"
         hub.bridge_update(r2["call_id"], "failed", "开不了对话")
         res2 = await hub.result(r2["call_id"], wait_sec=10)
         assert res2["status"] == "failed" and "开不了对话" in res2["output"]
         assert hub.snapshot()["bridges"]["ag"]["online"] is True
     asyncio.run(go())
+
+
+def test_pick_platform_skips_offline_bridge(tmp_path):
+    from agenthub.config import Settings
+    from agenthub.server import Hub, normalize_model
+    from agenthub.store import Store
+
+    hub = Hub(Settings(home=tmp_path), store=Store(tmp_path / "p.db"),
+              agents={"antigravity": {"mode": "bridge"}, "codex": {"cmd": ["codex"]}},
+              rules={"tiers": {"light": ["antigravity", "codex"]}})
+    assert hub.auto.pick_platform("light") == "codex"  # 桥接离线 -> 跳过
+    hub.bridge_next("antigravity")  # 心跳
+    assert hub.auto.pick_platform("light") == "antigravity"
+    assert normalize_model("hydrogen xhigh") == "gemini-4-hydrogen-xhigh"
+    assert normalize_model("Flash-Lite") == "flash_lite"
+    assert normalize_model("gemini-3.8-flash-high") == "gemini-3.8-flash-high"
+
+
+def test_config_snippets_are_valid_json():
+    import json
+    from pathlib import Path
+    for f in Path("config/snippets").glob("*.json"):
+        json.loads(f.read_text(encoding="utf-8"))  # Antigravity 遇到 "D:\A" 这类非法转义会拒绝加载 sidecar

@@ -14,7 +14,7 @@ Antigravity 自己启动的进程里才拿得到地址和令牌（`ANTIGRAVITY_L
 所以 AgentHub 用一个常驻 sidecar 做桥接（`agenthub/antigravity_bridge.py`）：
 
 1. `hub_call(platform="antigravity", ...)` 不起进程，只把任务放进队列；
-2. 桥接每 3 秒取一次任务，在 Antigravity 里新开对话（模型见 `config/agents.json` 的 `model`，默认 flash）；
+2. 桥接每 3 秒取一次任务，在 Antigravity 里新开对话。模型用 `hub_call` 的 `model` 参数（`flash_lite`/`flash`/`pro` 或具体模型 id，如 `gemini-4-hydrogen-xhigh`；`hydrogen xhigh` 这类简写会自动补成 `gemini-4-hydrogen-xhigh`），不填时用 `config/agents.json` 里的默认值 flash；模型名不存在时 Antigravity 会改用 flash；
 3. 子 agent 在对话里按 skill 做完，调用 `hub_done` 交回结论，`hub_result` 就能拿到；
 4. 对话停下 20 秒后还没有 `hub_done`，这次调用记为失败，并附上对话的自动摘要。
 

@@ -133,7 +133,7 @@ class Automation:
         if isinstance(exclude, str):
             exclude = (exclude,)
         cands = [p for p in (self.cfg.get("tiers") or {}).get(tier, [])
-                 if p in self.hub.specs and p not in exclude]
+                 if self.hub.available(p) and p not in exclude]  # 桥接不在线的平台跳过
         if not cands:
             return None
         try:
@@ -466,9 +466,9 @@ class Automation:
             self.store.add_step(t["trace_id"], "commit", stage=t["stage"], status="branch",
                                 summary=f"新建分支 {branch}", ref=path)
         fixing = t["stage"] == "fix"
-        if fixing and t["author_platform"] in self.hub.specs and t["author_platform"] != t["avoid_platform"]:
+        if fixing and self.hub.available(t["author_platform"]) and t["author_platform"] != t["avoid_platform"]:
             platform = t["author_platform"]
-        elif not fixing and t["assignee"] in self.hub.specs and t["assignee"] != t["avoid_platform"]:
+        elif not fixing and self.hub.available(t["assignee"]) and t["assignee"] != t["avoid_platform"]:
             platform = t["assignee"]          # 事件里指定了由谁来写
         else:
             platform = self.pick_platform(self._rule(t["rule_id"]).get("code_tier", "code"),
