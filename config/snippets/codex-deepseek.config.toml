@@ -1,0 +1,6 @@
+# 保存为 %USERPROFILE%\.codex\deepseek.config.toml
+# codex exec -p deepseek 会叠加这个文件（新版 Codex 的配置档写法）
+model = "deepseek-flash"
+model_provider = "deepseek"
+# 如果你在 ~/.codex 里放了 DeepSeek 的模型目录文件，可以取消下一行注释
+# model_catalog_json = "C:/Users/<你>/.codex/deepseek/models.json"

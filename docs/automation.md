@@ -11,7 +11,7 @@
       ├ ok          → 已完成
       ├ need_human  → 待你决定
       └ need_code   → 规则是 readonly：待你决定
-                      规则是 pr：在 D:\AgentHub\work\<trace_id> 建 worktree，分支 agent/<trace_id>
+                      规则是 pr：在 <数据目录>\work\<trace_id> 建 worktree，分支 agent/<trace_id>
                         → 改代码 code（写权限只给这个目录）→ AgentHub 替它提交
                         → 完整检查 check（跑项目的检查命令）
                              └ 没过 → 退回修改 fix（原作者平台，带失败输出）→ 再检查
@@ -47,7 +47,7 @@
 
 ## 配置 `config/rules.json`
 
-想在本机改，复制到 `D:\AgentHub\config\rules.json`，那份优先，改完重启。
+想在本机改，复制到数据目录（`AGENTHUB_HOME`，默认 `D:\AgentHub`）的 `config\rules.json`，那份优先，改完重启。
 
 - `tiers`：按难度分档的平台顺序。`light` 用来核实和巡检，`code` 用来写代码，`review` 用来审查。审查会自动跳过写代码的那个平台；5 小时限额用到 90% 的平台会排到后面。
 - `projects`：能改代码的项目。`path` 是本机仓库，`base` 是从哪个分支开工，`checks` 是完整检查命令。
@@ -117,11 +117,11 @@
 - `hub.db` 的 `tickets`：每张工单一行，只有元数据和一句话结论。事件正文和退回意见用完就删。
 - `hub.db` 的 `trace_steps`：每一步一行（事件、派单、提交、检查、审查、你的决定、合并、状态变化），用 `trace_id` 串起来。
 - `hub.db` 的 `ops`：发布和推送记录。
-- 检查的完整输出：`D:\AgentHub\logs\<trace_id>\check-N.log`，合并后复检是 `verify.log`。
+- 检查的完整输出：`<数据目录>\logs\<trace_id>\check-N.log`，合并后复检是 `verify.log`。
 - agent 自己的过程笔记：仍在各自工作目录的 `.agenthub/notes/`，不会被提交进分支。
 
 ## 先在你电脑上核对的地方
 
-- `config/agents.json` 里 Codex 的 `_GUESS` 参数（`--sandbox workspace-write` 能否在 worktree 里写文件、`--output-last-message`、末尾的 `-`）。自动化的改代码阶段依赖它。
-- `projects.agenthub.checks` 里 Python 的路径，默认是 `D:\AgentHub\.venv\Scripts\python.exe`。
+- `config/agents.json` 里 Codex 的参数已用 codex-cli 0.171 核对（`--sandbox workspace-write`、`--output-last-message`、末尾的 `-`）。换了版本时再核对一次，自动化的改代码阶段依赖它。
+- `projects.agenthub` 的 `path` 和 `checks` 默认用 `{code}`（代码目录）和 `{python}`（运行 AgentHub 的 Python），一般不用改。
 - `git` 要在 PATH 里。

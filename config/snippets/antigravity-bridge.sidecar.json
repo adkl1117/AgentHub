@@ -1,12 +1,12 @@
 {
-  "command": "D:\\Program Files\\Claude Code\\Project\\Cross_Platform_Organizer\\.venv\\Scripts\\python.exe",
+  "command": "{CODE}\\.venv\\Scripts\\python.exe",
   "args": [
     "-m",
     "agenthub.antigravity_bridge"
   ],
   "env": {
-    "AGENTHUB_HOME": "D:\\AgentHub",
-    "PYTHONPATH": "D:\\Program Files\\Claude Code\\Project\\Cross_Platform_Organizer",
+    "AGENTHUB_HOME": "{HOME}",
+    "PYTHONPATH": "{CODE}",
     "PYTHONUTF8": "1"
   },
   "restart_policy": "always",

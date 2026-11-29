@@ -1,13 +1,13 @@
 {
   "mcpServers": {
     "agenthub": {
-      "command": "D:\\Program Files\\Claude Code\\Project\\Cross_Platform_Organizer\\.venv\\Scripts\\python.exe",
+      "command": "{CODE}\\.venv\\Scripts\\python.exe",
       "args": [
         "-m",
         "agenthub.stdio_proxy"
       ],
       "env": {
-        "PYTHONPATH": "D:\\Program Files\\Claude Code\\Project\\Cross_Platform_Organizer"
+        "PYTHONPATH": "{CODE}"
       }
     }
   }

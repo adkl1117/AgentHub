@@ -13,12 +13,14 @@ import asyncio
 import hashlib
 import json
 import re
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from . import gitops
+from .config import REPO_ROOT
 from .store import new_id
 
 if TYPE_CHECKING:
@@ -61,6 +63,18 @@ def parse_tag(text: str, tag: str) -> str | None:
     """从输出里找最后一个 `TAG: 值`，比如 OUTCOME: need_code。"""
     m = re.findall(rf"{tag}\s*[:：]\s*([a-z_]+)", text or "", re.IGNORECASE)
     return m[-1].lower() if m else None
+
+
+def _expand_project(p: Any) -> Any:
+    """rules.json 里项目配置可用 {code}（AgentHub 代码目录）和 {python}（运行 AgentHub 的 Python）。"""
+    if not isinstance(p, dict):
+        return p
+    code, py = str(REPO_ROOT), f'"{sys.executable}"'
+    sub = lambda v: v.replace("{code}", code).replace("{python}", py) if isinstance(v, str) else v
+    out = {k: sub(v) for k, v in p.items()}
+    if isinstance(p.get("checks"), list):
+        out["checks"] = [sub(c) for c in p["checks"]]
+    return out
 
 
 class Automation:
@@ -110,7 +124,8 @@ class Automation:
 
     @property
     def projects(self) -> dict[str, dict]:
-        return {k: v for k, v in (self.cfg.get("projects") or {}).items() if not k.startswith("_")}
+        return {k: _expand_project(v) for k, v in (self.cfg.get("projects") or {}).items()
+                if not k.startswith("_")}
 
     @property
     def rules(self) -> list[dict]:

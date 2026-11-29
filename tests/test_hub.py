@@ -202,3 +202,11 @@ def test_config_snippets_are_valid_json():
     from pathlib import Path
     for f in Path("config/snippets").glob("*.json"):
         json.loads(f.read_text(encoding="utf-8"))  # Antigravity 遇到 "D:\A" 这类非法转义会拒绝加载 sidecar
+
+
+def test_rules_project_placeholders():
+    import sys
+    from agenthub.automation import _expand_project
+    from agenthub.config import REPO_ROOT
+    p = _expand_project({"path": "{code}", "base": "main", "checks": ["{python} -m pytest -q"]})
+    assert p["path"] == str(REPO_ROOT) and p["checks"] == [f'"{sys.executable}" -m pytest -q']

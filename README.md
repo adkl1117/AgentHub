@@ -12,31 +12,33 @@ Claude Code ─┐                       ┌─> claude -p ...
 Codex ───────┼─ MCP (HTTP) ─> AgentHub ─┼─> codex exec ...（可用 DeepSeek 配置档）
 Antigravity ─┘   127.0.0.1:8765      └─> Antigravity：桥接 sidecar 开新对话（见下文）
                     │
-                    ├─ D:\AgentHub\data\hub.db（职责 / 成果 / 时间）
+                    ├─ %AGENTHUB_HOME%\data\hub.db（职责 / 成果 / 时间，默认 D:\AgentHub）
                     └─ http://127.0.0.1:8765/ 控制台
 ```
 
-## 安装（全部放在 D 盘）
+## 安装
+
+代码目录放哪都行（例如 `D:\Code\AgentHub`）；数据目录是 `AGENTHUB_HOME`，默认 `D:\AgentHub`，里面放 `data\`、`logs\`、`work\`（工单的 worktree）和本机的配置覆盖 `config\agents.json`、`config\rules.json`。
 
 ```powershell
-cd D:\
-git clone https://github.com/adkl1117/Cross_Platform_Organizer.git AgentHub
-cd D:\AgentHub
+git clone https://github.com/adkl1117/Cross_Platform_Organizer.git D:\Code\AgentHub
+cd D:\Code\AgentHub
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
 `install.ps1` 会做这些事：
 
-- 在 `D:\AgentHub\.venv` 建虚拟环境并安装依赖，pip 缓存也放在 `D:\AgentHub\.cache`。
-- 建好 `data\` 和 `logs\` 目录。
+- 自动找一个能用的 Python 3.10+（会跳过微软商店的 `python` 占位程序，也会找 Anaconda），在代码目录的 `.venv` 建虚拟环境并安装依赖。找不到时用 `-Python <python.exe 完整路径>` 指定。
+- 在数据目录建好 `data\` 和 `logs\`，pip 缓存放在数据目录的 `.cache\`。数据目录不想用默认值时，先设环境变量 `AGENTHUB_HOME` 或加 `-DataHome <路径>`。
 - 把 skill 复制到三个工具各自的 skills 目录。
-- 检查 `claude`、`codex`、`agy` 三个命令能不能用。
+- 检查 `claude`、`codex`、`agy` 三个命令能不能用。只装了桌面版、没有独立命令行时，`bin\claude.cmd` 和 `bin\codex.cmd` 会去调用桌面版自带的 CLI，`start.bat` 会把 `bin\` 加到 PATH 末尾。
+- 第一次用 Claude 子 agent 前，要在终端里运行一次 `claude` 并输入 `/login`。桌面版的登录不会自动带给命令行。
 
 它**不会**改动三个工具的配置文件。
 
 ## 启动
 
-双击 `start.bat`，然后用浏览器打开 <http://127.0.0.1:8765/>。
+双击代码目录里的 `start.bat`：它用代码目录的 `.venv` 启动服务，数据写到 `AGENTHUB_HOME`（默认 `D:\AgentHub`），几秒后浏览器会自动打开 <http://127.0.0.1:8765/>。服务已经在运行时，再双击只会打开控制台，不会起第二个。
 
 ## 把 AgentHub 接进三个工具
 
@@ -53,12 +55,13 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 
 - **指挥关系**：用嵌套的圈表示，外圈包含内圈，就是外圈在调用内圈。
 - **沟通**：按聊天的样子显示。▼ 表示上级下达，▲ 表示下级汇报，可以按团队筛选。消息正文读后就删了，这里只显示职责和结果摘要。
-- **token**：从各家输出里读出每次调用花的 token，汇总成今日用量，已完成的调用也会逐条显示。Claude 和 Antigravity 读 JSON 里的 `usage`；Codex 读结尾的 `tokens used`，这一项是我的猜测。
+- **token**：从各家输出里读出每次调用花的 token，汇总成今日用量，已完成的调用也会逐条显示。Claude 读 JSON 里的 `usage`；Codex 读结尾的 `tokens used`。经桥接调用的 Antigravity 不记 token。
 - **额度**：
   - DeepSeek 余额：用官方的 `/user/balance` 接口查，需要先设置 `DEEPSEEK_API_KEY`。
-  - Claude 的 5 小时和每周限额：来自官方状态栏，配置方法见 `config/snippets/claude-code.md`。
-  - Codex 的 5 小时和每周限额：从本机 `~/.codex/sessions` 会话记录里读，字段位置是我的猜测。
-  - Antigravity：官方没有提供查询接口，请在 agy 里输入 `/usage` 查看。
+  - Claude 的 5 小时和每周限额：来自官方状态栏，运行一次 `.venv\Scripts\python scripts\install_claude_statusline.py` 配置，Claude Code 开着时每分钟推送一次，见 `config/snippets/claude-code.md`。
+  - Codex 的 5 小时和每周限额：每分钟从本机 `~/.codex/sessions` 会话记录里读最新的一条。
+  - DeepSeek 余额每分钟查一次。
+  - Antigravity：官方没有提供查询接口，请在 Antigravity 里查看。
 
 各家的登录令牌一律不读取，也不调用非公开接口。
 
@@ -90,7 +93,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 
 每个平台怎么启动写在 [`config/agents.json`](config/agents.json) 里。参数不对时只改这个文件，不用动代码。
 
-标了 `_GUESS` 的项目需要在你电脑上用 `codex exec --help` 核对，主要是 Codex 的 `--sandbox`、`--output-last-message` 和用 `-` 从标准输入读任务这几个参数。
+Codex 的 `--sandbox`、`--output-last-message` 和用 `-` 从标准输入读任务这几个参数已经用 codex-cli 0.171 的 `codex exec --help` 核对过。注意 `%LOCALAPPDATA%\OpenAI\Codex\bin` 里可能留着旧版 codex.exe，它读新版桌面端写的 config.toml 会报错，别把它放进 PATH。
 
 ## 开发
 
@@ -113,4 +116,4 @@ pytest -q
 .venv\Scripts\python scripts\demo_collab.py
 ```
 
-会把它复制成 `D:\AgentHub\demo\star-courier` 仓库，往本机规则里加上这个项目，然后提交 4 张工单：引擎给 Claude Code，美术和界面给 Codex，关卡给 Codex·DeepSeek。每张都在自己的分支里写，跑检查，换另一个 agent 审查，通过后自动合并。4 张都完成后，再交给 Claude 做整合打磨。过程在「工作串」里看，做完在左边栏「演示项目」里玩。没配 DeepSeek 时加 `--assign levels=codex`。
+会把它复制成数据目录下的 `demo\star-courier` 仓库（默认 `D:\AgentHub\demo\star-courier`），往本机规则里加上这个项目，然后提交 4 张工单：引擎给 Claude Code，美术和界面给 Codex，关卡给 Codex·DeepSeek。每张都在自己的分支里写，跑检查，换另一个 agent 审查，通过后自动合并。4 张都完成后，再交给 Claude 做整合打磨。过程在「工作串」里看，做完在左边栏「演示项目」里玩。没配 DeepSeek 时加 `--assign levels=codex`。

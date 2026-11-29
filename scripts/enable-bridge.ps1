@@ -1,7 +1,7 @@
 # 一次性安装：Claude 桌面版聊天接入 AgentHub + Antigravity 桥接 sidecar，然后重启 AgentHub。
-# 改动前先把原文件备份到 D:\AgentHub\.cache\config-backup-<时间>。
+# 改动前先把原文件备份到 <数据目录>\.cache\config-backup-<时间>。在代码目录里运行。
 $ErrorActionPreference = 'Stop'
-$home_ = 'D:\AgentHub'
+$home_ = if ($env:AGENTHUB_HOME) { $env:AGENTHUB_HOME } else { 'D:\AgentHub' }   # 数据目录
 $code  = Split-Path -Parent $PSScriptRoot   # 代码目录（.venv 和 config\snippets 在这里）
 $bk = Join-Path $home_ (".cache\config-backup-" + (Get-Date -Format yyyyMMdd-HHmmss))
 New-Item -ItemType Directory -Force $bk | Out-Null
@@ -30,7 +30,11 @@ Write-Host "已写入 $cfg"
 $sd = Join-Path $env:USERPROFILE '.gemini\config\sidecars\agenthub-bridge'
 if (Test-Path "$sd\sidecar.json") { Copy-Item "$sd\sidecar.json" (Join-Path $bk 'agenthub-bridge.sidecar.json') }
 New-Item -ItemType Directory -Force $sd | Out-Null
-Copy-Item "$code\config\snippets\antigravity-bridge.sidecar.json" "$sd\sidecar.json" -Force
+# 模板里的 {CODE} / {HOME} 换成本机路径（JSON 里反斜杠要写成两个）
+$esc = { param($s) $s.Replace('\', '\\') }
+(Get-Content "$code\config\snippets\antigravity-bridge.sidecar.json" -Raw -Encoding utf8).
+    Replace('{CODE}', (& $esc $code)).Replace('{HOME}', (& $esc $home_)) |
+    Set-Content "$sd\sidecar.json" -Encoding utf8NoBOM
 $null = Get-Content "$sd\sidecar.json" -Raw -Encoding utf8 | ConvertFrom-Json   # 不是合法 JSON 就在这里报错
 Write-Host "已写入 $sd\sidecar.json"
 
@@ -38,6 +42,6 @@ Write-Host "已写入 $sd\sidecar.json"
 Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -match '-m agenthub(\s|$)' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
-Start-Process -FilePath "$home_\start.bat" -WorkingDirectory $home_
+Start-Process -FilePath "$code\start.bat" -WorkingDirectory $code
 Write-Host "AgentHub 已重启。备份在 $bk"
 Write-Host "接下来：1) 完全退出 Claude 桌面版（托盘也退）再打开；2) 在 Antigravity 的 Automations 面板启用 'AgentHub 桥接'。"

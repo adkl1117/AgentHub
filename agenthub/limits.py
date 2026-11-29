@@ -3,7 +3,7 @@
 - Claude Code：官方状态栏（statusLine）会把 rate_limits.five_hour / seven_day 传给状态栏脚本，
   scripts/claude_statusline.py 收到后推送到 AgentHub（POST /api/limits/claude）。仅 Pro/Max 订阅有。
 - Codex：读本机会话记录 ~/.codex/sessions/**/rollout-*.jsonl 里最近一条 token_count 事件的
-  rate_limits.primary / secondary（【猜测】字段位置，需在本机核对）。
+  rate_limits.primary / secondary（已用 Codex 0.171 的会话记录核对）。
 - Antigravity：没有官方的只读额度接口，只能在 agy 里输入 /usage 查看，这里不读取。
 """
 from __future__ import annotations

@@ -1,5 +1,5 @@
 {
-  "_说明": "自动化中台的规则。改完重启 AgentHub 生效。想在本机单独改一份，就复制到 D:\\AgentHub\\config\\rules.json，那份优先。字段含义见 docs/automation.md。mode：readonly=只读；pr=可以在独立分支里改代码，合并要你点；auto_merge=检查和审查都过了就自动合并（谨慎使用）。",
+  "_说明": "自动化中台的规则。改完重启 AgentHub 生效。想在本机单独改一份，就复制到数据目录（AGENTHUB_HOME，默认 D:\\AgentHub）的 config\\rules.json，那份优先。字段含义见 docs/automation.md。mode：readonly=只读；pr=可以在独立分支里改代码，合并要你点；auto_merge=检查和审查都过了就自动合并（谨慎使用）。",
   "sources": ["manual", "script", "agent", "schedule"],
   "tiers": {
     "_说明": "按难度分档。每档按顺序挑第一个已配置、且 5 小时限额没用到 90% 的平台；审查会自动排除写代码的那个平台。",
@@ -8,11 +8,11 @@
     "review": ["claude", "codex", "codex-deepseek"]
   },
   "projects": {
-    "_说明": "path=本机仓库路径；base=从哪个分支开工；checks=完整检查要跑的命令，在工单的 worktree 里依次执行。",
+    "_说明": "path=本机仓库路径（{code}=AgentHub 代码目录）；base=从哪个分支开工；checks=完整检查要跑的命令（{python}=运行 AgentHub 的 Python），在工单的 worktree 里依次执行。",
     "agenthub": {
-      "path": "D:\\AgentHub",
+      "path": "{code}",
       "base": "main",
-      "checks": ["D:\\AgentHub\\.venv\\Scripts\\python.exe -m pytest -q"]
+      "checks": ["{python} -m pytest -q"]
     }
   },
   "rules": [
