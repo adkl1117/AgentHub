@@ -394,6 +394,7 @@ class Automation:
         r = await self.hub.call(DISPATCHER_ID, platform, resp, task, cwd, write=write,
                                 timeout_min=rule["timeout_min"], grant_write=write)
         if "error" in r:
+            self.store.set_status(DISPATCHER_ID, "idle")
             return {"status": "failed", "output": r["error"], "summary": r["error"],
                     "outcome": None, "platform": platform, "agent_id": ""}
         self._handler(t, f"{platform}|{r['sub_agent_id']}")

@@ -546,7 +546,8 @@ def build_server(hub: Hub) -> MCPServer:
 
     @mcp.custom_route("/api/limits/claude", methods=["POST"], include_in_schema=False)
     async def claude_limits(request: Request) -> Response:
-        if not _local(request):
+        # 只收 application/json：跨站网页发这种请求要先预检，而这里不响应 CORS，所以伪造不了
+        if not _local(request) or not request.headers.get("content-type", "").startswith("application/json"):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         try:
             body = await request.json()

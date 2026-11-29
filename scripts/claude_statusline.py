@@ -1,8 +1,6 @@
 """Claude Code 状态栏脚本：把官方传来的 5 小时 / 每周限额推送给 AgentHub，并显示一行状态。
 
-在 %USERPROFILE%\\.claude\\settings.json 里加：
-  "statusLine": {"type": "command",
-                 "command": "D:\\\\AgentHub\\\\.venv\\\\Scripts\\\\python.exe D:\\\\AgentHub\\\\scripts\\\\claude_statusline.py"}
+配置方法：在代码目录运行一次 scripts/install_claude_statusline.py（写入 ~/.claude/settings.json 的 statusLine）。
 """
 import json
 import os
