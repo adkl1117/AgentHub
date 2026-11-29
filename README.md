@@ -71,7 +71,12 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 | `hub_send` / `hub_inbox` | 传话和收信。单条不超过 2000 字，读后删除 |
 | `hub_call` | 派一个子 agent（`claude` / `codex` / `codex-deepseek` / `antigravity`），立刻返回 `call_id` |
 | `hub_result` | 查结果，可以等最多 `wait_sec` 秒 |
-| `hub_done` | 子 agent 交差，写"完成了什么"（不超过 500 字） |
+| `hub_done` | 子 agent 交差，写"完成了什么"（不超过 500 字）；自动化工单还要传 `outcome` |
+| `hub_event` | 向自动化中台报告一个要处理的问题，中台去重、排队、派单 |
+
+## 自动化工单
+
+控制台顶部可以提交意见、报错或改代码请求，AgentHub 会按 `config/rules.json` 去重、排队、派给合适的 agent，需要改代码时在独立的 git worktree 里改、跑检查、换另一个 agent 审查，最后停在「待你决定是否合并」。合并和推送都由你在本地做。详见 [docs/automation.md](docs/automation.md)。
 
 ## 安全默认值
 

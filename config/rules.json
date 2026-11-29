@@ -1,0 +1,63 @@
+{
+  "_说明": "自动化中台的规则。改完重启 AgentHub 生效。想在本机单独改一份，就复制到 D:\\AgentHub\\config\\rules.json，那份优先。字段含义见 docs/automation.md。",
+  "sources": ["manual", "script", "agent", "schedule"],
+  "tiers": {
+    "_说明": "按难度分档。每档按顺序挑第一个已配置、且 5 小时限额没用到 90% 的平台；审查会自动排除写代码的那个平台。",
+    "light": ["codex-deepseek", "antigravity", "claude"],
+    "code": ["codex", "claude"],
+    "review": ["claude", "codex", "codex-deepseek"]
+  },
+  "projects": {
+    "_说明": "path=本机仓库路径；base=从哪个分支开工；checks=完整检查要跑的命令，在工单的 worktree 里依次执行。",
+    "agenthub": {
+      "path": "D:\\AgentHub",
+      "base": "main",
+      "checks": ["D:\\AgentHub\\.venv\\Scripts\\python.exe -m pytest -q"]
+    }
+  },
+  "rules": [
+    {
+      "id": "change-request",
+      "_说明": "你在控制台提交的「改代码」请求：先核实，需要改就在 worktree 里改，跑检查，换人审查，最后等你决定合并。",
+      "match": {"source": ["manual"], "kind": ["change"]},
+      "skill": "issue-triage",
+      "tier": "light",
+      "mode": "pr",
+      "priority": 3,
+      "max_retries": 2,
+      "max_fix_rounds": 2,
+      "max_runs": 8,
+      "token_budget": 400000
+    },
+    {
+      "id": "issue",
+      "_说明": "意见、报错、告警：只读核实，结论写回工单；需要改代码时转给你。",
+      "match": {"source": ["manual", "script", "agent"], "kind": ["issue", "bug", "alert"]},
+      "skill": "issue-triage",
+      "tier": "light",
+      "mode": "readonly",
+      "priority": 4,
+      "dedupe_window_min": 60,
+      "token_budget": 150000
+    },
+    {
+      "id": "patrol",
+      "_说明": "定时巡检：只读；发现问题用 hub_event 报成新的 bug 事件。",
+      "match": {"source": ["schedule"], "kind": ["patrol"]},
+      "skill": "repo-patrol",
+      "tier": "light",
+      "mode": "readonly",
+      "priority": 6,
+      "token_budget": 150000
+    }
+  ],
+  "schedules": [
+    {
+      "id": "daily-patrol",
+      "_说明": "每天 09:00 巡检一次 agenthub 项目。默认关闭，确认没问题后把 enabled 改成 true。",
+      "enabled": false,
+      "daily_at": "09:00",
+      "event": {"kind": "patrol", "title": "每日巡检", "project": "agenthub"}
+    }
+  ]
+}

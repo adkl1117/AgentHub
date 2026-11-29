@@ -19,6 +19,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 
 from mcp.server.mcpserver import MCPServer
 
+from .automation import HTTP_SOURCES, OUTCOMES, Automation
 from .config import Settings, load_agents
 from .limits import Limits
 from .runner import RunResult, run_agent
@@ -29,7 +30,8 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 INSTRUCTIONS = (
     "AgentHub：多 agent 传话与调用。先 hub_register 拿 agent_id；状态变化用 hub_status；"
     "传话用 hub_send/hub_inbox（只写结论，<=2000字）；派活用 hub_call 再 hub_result；"
-    "子 agent 完成时 hub_done(summary<=500字)。详细准则见 agenthub-protocol skill。"
+    "子 agent 完成时 hub_done(summary<=500字)。发现需要处理的问题用 hub_event 报给自动化中台。"
+    "详细准则见 agenthub-protocol skill；自动派出的工单按 agenthub-worker skill。"
 )
 
 
@@ -80,7 +82,7 @@ def _clip(text: str, n: int) -> str:
 
 class Hub:
     def __init__(self, settings: Settings, store: Store | None = None,
-                 agents: dict[str, dict] | None = None):
+                 agents: dict[str, dict] | None = None, rules: dict | None = None):
         self.s = settings
         self.store = store or Store(settings.db_path)
         self.specs = agents if agents is not None else load_agents(settings.agents_file)
@@ -90,6 +92,7 @@ class Hub:
         self.allow_write = os.environ.get("AGENTHUB_ALLOW_WRITE") == "1"
         self.quota = Quota()
         self.limits = Limits()
+        self.auto = Automation(self, rules)
 
     # ---------- 工具实现 ----------
     def register(self, platform: str, responsibility: str, role: str = "main",
@@ -138,7 +141,10 @@ class Hub:
                 "callable_platforms": sorted(self.specs)}
 
     async def call(self, caller_id: str, platform: str, responsibility: str, task: str,
-                   cwd: str, write: bool = False, timeout_min: int | None = None) -> dict:
+                   cwd: str, write: bool = False, timeout_min: int | None = None,
+                   grant_write: bool = False) -> dict:
+        """grant_write 只由自动化中台按规则传入（规则 mode=pr，且 cwd 是工单的 worktree）；
+        MCP 的 hub_call 仍然只认全局开关 AGENTHUB_ALLOW_WRITE。"""
         caller = self.store.agent(caller_id)
         if not caller:
             return {"error": f"未知 caller_id {caller_id}，先 hub_register"}
@@ -148,7 +154,7 @@ class Hub:
             return {"error": f"调用层数超过 {self.s.max_depth}，请自己完成或交回上级"}
         if not os.path.isdir(cwd):
             return {"error": f"cwd 不存在：{cwd}"}
-        if write and not self.allow_write:
+        if write and not (self.allow_write or grant_write):
             return {"error": "AgentHub 默认不允许子 agent 写文件；需要时由用户设置 AGENTHUB_ALLOW_WRITE=1"}
         sub = self.store.register(platform, _clip(responsibility, 200), role="sub",
                                   parent_id=caller_id, status="waiting")
@@ -214,9 +220,14 @@ class Hub:
         return {"status": c["status"], "summary": c["summary"],
                 "output": out if out is not None else "(已取过，只保留摘要)"}
 
-    def done(self, agent_id: str, summary: str) -> dict:
+    def done(self, agent_id: str, summary: str, outcome: str = "") -> dict:
         if not self.store.agent(agent_id):
             return {"error": f"未知 agent_id {agent_id}"}
+        outcome = (outcome or "").strip().lower()
+        if outcome and outcome not in OUTCOMES:
+            return {"error": f"outcome 只能是 {'|'.join(OUTCOMES)}"}
+        if outcome:
+            self.store.set_outcome(agent_id, outcome)
         self.store.set_status(agent_id, "done", summary=_clip(summary, self.s.max_summary_chars))
         return {"ok": True}
 
@@ -236,6 +247,8 @@ class Hub:
                        "all": self.store.token_totals(0)},
             "quota": self.quota.get(),
             "limits": self.limits.get(),
+            "tickets": self.store.tickets(100),
+            "projects": sorted(self.auto.projects),
         }
 
 
@@ -274,9 +287,19 @@ def build_server(hub: Hub) -> MCPServer:
     async def hub_result(call_id: str, wait_sec: int = 0) -> dict:
         return await hub.result(call_id, wait_sec)
 
-    @mcp.tool(description="子 agent 完成时调用：summary 写完成了什么、产出在哪（<=500字）。")
-    def hub_done(agent_id: str, summary: str) -> dict:
-        return hub.done(agent_id, summary)
+    @mcp.tool(description="子 agent 完成时调用：summary 写完成了什么、产出在哪（<=500字）。"
+                          "自动化工单要传 outcome：ok|need_code|need_human|failed，审查传 pass|changes。")
+    def hub_done(agent_id: str, summary: str, outcome: str = "") -> dict:
+        return hub.done(agent_id, summary, outcome)
+
+    @mcp.tool(description="向自动化中台报告一个需要处理的问题（巡检发现的报错、告警等），"
+                          "中台会去重、匹配规则、排队派单。kind 如 bug|alert|issue；body<=8000字。")
+    def hub_event(agent_id: str, kind: str, title: str, body: str = "", project: str = "",
+                  fingerprint: str = "") -> dict:
+        if not hub.store.agent(agent_id):
+            return {"error": f"未知 agent_id {agent_id}，先 hub_register"}
+        return hub.auto.ingest({"kind": kind, "title": title, "body": body, "project": project,
+                                "fingerprint": fingerprint}, "agent", reporter_id=agent_id)
 
     @mcp.custom_route("/", methods=["GET"], include_in_schema=False)
     async def index(request: Request) -> Response:
@@ -285,6 +308,41 @@ def build_server(hub: Hub) -> MCPServer:
     @mcp.custom_route("/api/state", methods=["GET"], include_in_schema=False)
     async def state(request: Request) -> Response:
         return JSONResponse(hub.snapshot())
+
+    def _local(request: Request) -> bool:
+        return not request.client or request.client.host in ("127.0.0.1", "::1", "localhost", "testclient")
+
+    @mcp.custom_route("/api/events", methods=["POST"], include_in_schema=False)
+    async def post_event(request: Request) -> Response:
+        # 自定义请求头挡住别的网页偷偷往本机发请求（跨站请求带不了这个头）
+        if not _local(request) or request.headers.get("x-agenthub") != "1":
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "bad json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "bad json"}, status_code=400)
+        source = str(body.get("source") or "manual")
+        if source not in HTTP_SOURCES:
+            return JSONResponse({"error": f"来源只能是 {'|'.join(HTTP_SOURCES)}"}, status_code=400)
+        token = hub.s.token
+        if token and source != "manual" and request.headers.get("authorization") != f"Bearer {token}":
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        r = hub.auto.ingest(body, source)
+        return JSONResponse(r, status_code=400 if "error" in r else 200)
+
+    @mcp.custom_route("/api/tickets/{trace_id}", methods=["GET"], include_in_schema=False)
+    async def ticket_detail(request: Request) -> Response:
+        d = hub.auto.detail(request.path_params["trace_id"])
+        return JSONResponse(d) if d else JSONResponse({"error": "not found"}, status_code=404)
+
+    @mcp.custom_route("/api/tickets/{trace_id}/diff", methods=["GET"], include_in_schema=False)
+    async def ticket_diff(request: Request) -> Response:
+        d = await asyncio.to_thread(hub.auto.diff, request.path_params["trace_id"])
+        if d is None:
+            return JSONResponse({"error": "这张工单没有改动"}, status_code=404)
+        return Response(d, media_type="text/plain; charset=utf-8")
 
     @mcp.custom_route("/api/limits/claude", methods=["POST"], include_in_schema=False)
     async def claude_limits(request: Request) -> Response:
@@ -305,11 +363,18 @@ def build_app(hub: Hub):
     mcp = build_server(hub)
     app = mcp.streamable_http_app(host=hub.s.host)
     token = hub.s.token
-    if not token:
-        return app
 
     async def guarded(scope, receive, send):
-        if scope["type"] == "http" and scope["path"].startswith("/mcp"):
+        if scope["type"] == "lifespan":
+            # 服务启动时顺带启动自动化的排队和定时任务
+            async def rcv():
+                msg = await receive()
+                if msg.get("type") == "lifespan.startup":
+                    hub.auto.start()
+                return msg
+            await app(scope, rcv, send)
+            return
+        if token and scope["type"] == "http" and scope["path"].startswith("/mcp"):
             headers = dict(scope.get("headers") or [])
             if headers.get(b"authorization", b"").decode() != f"Bearer {token}":
                 await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)

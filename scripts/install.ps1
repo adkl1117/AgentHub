@@ -26,7 +26,7 @@ if (-not (Test-Path "$venv\Scripts\python.exe")) {
 & "$venv\Scripts\python.exe" -m pip install -e "$Root[test]"
 
 if (-not $SkipSkills) {
-    $src = Join-Path $Root "skills\agenthub-protocol"
+    $skills = Get-ChildItem -Directory (Join-Path $Root "skills")   # agenthub-protocol、agenthub-worker 等全部复制
     $targets = @(
         "$env:USERPROFILE\.claude\skills",            # Claude Code（官方位置）
         "$env:USERPROFILE\.codex\skills",             # Codex（猜测）
@@ -34,8 +34,10 @@ if (-not $SkipSkills) {
     )
     foreach ($t in $targets) {
         New-Item -ItemType Directory -Force -Path $t | Out-Null
-        Copy-Item -Recurse -Force $src $t
-        Write-Host "已复制 skill 到 $t\agenthub-protocol"
+        foreach ($sk in $skills) {
+            Copy-Item -Recurse -Force $sk.FullName $t
+            Write-Host "已复制 skill 到 $t\$($sk.Name)"
+        }
     }
 }
 

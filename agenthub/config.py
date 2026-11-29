@@ -30,6 +30,9 @@ class Settings:
     default_timeout_min: int = 10
     max_message_chars: int = 2000  # 单条传话上限，逼大家写精简
     max_summary_chars: int = 500
+    max_event_chars: int = 8000    # 事件正文上限
+    max_event_chain: int = 2       # agent 上报的事件最多再引出几层新工单（防循环）
+    schedule_tick_sec: float = 30
 
     @property
     def data_dir(self) -> Path:
@@ -42,6 +45,16 @@ class Settings:
     @property
     def log_dir(self) -> Path:
         return self.home / "logs"
+
+    @property
+    def work_dir(self) -> Path:
+        """改代码的工单在这里建 git worktree，一张单子一个目录。"""
+        return self.home / "work"
+
+    @property
+    def rules_file(self) -> Path:
+        local = self.home / "config" / "rules.json"
+        return local if local.exists() else REPO_ROOT / "config" / "rules.json"
 
     @property
     def agents_file(self) -> Path:

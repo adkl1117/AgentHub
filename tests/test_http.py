@@ -82,3 +82,46 @@ def test_token_guard(hub):
         assert urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state").status == 200
     finally:
         server.should_exit = True; th.join(5)
+
+
+def test_events_api_and_auto_dispatch(hub):
+    import urllib.error
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(build_app(hub), host="127.0.0.1", port=port, log_level="error"))
+    th = threading.Thread(target=server.run, daemon=True); th.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+
+    def post(body, headers):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/events", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", **headers}, method="POST")
+        return json.loads(urllib.request.urlopen(req).read())
+
+    try:
+        ev = {"kind": "issue", "title": "页面报错", "body": "点保存就 500"}
+        try:
+            post(ev, {})
+            assert False, "没带 X-AgentHub 头应被拒绝"
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+        try:
+            post({**ev, "source": "agent"}, {"X-AgentHub": "1"})
+            assert False
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
+        r = post(ev, {"X-AgentHub": "1"})
+        tid = r["trace_id"]
+        # 服务启动时已经起了调度循环，工单会被自动派出去
+        for _ in range(200):
+            d = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/tickets/{tid}").read())
+            if d["status"] == "done":
+                break
+            time.sleep(0.05)
+        assert d["status"] == "done" and d["steps"] and "payload" not in d
+        st = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state").read())
+        assert st["tickets"][0]["trace_id"] == tid and "demo" in st["projects"]
+    finally:
+        server.should_exit = True
+        th.join(5)

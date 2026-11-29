@@ -134,6 +134,30 @@
   .filter { float: right; font-size: 12px; }
   .filter input { font: inherit; padding: 2px 6px; border: 1px solid var(--line);
                   background: var(--bg); color: var(--ink); border-radius: 6px; }
+
+  /* 自动化工单 */
+  .auto { display: grid; grid-template-columns: 300px 1fr; gap: 18px; }
+  @media (max-width: 960px) { .auto { grid-template-columns: 1fr; } }
+  form.ev { display: grid; gap: 8px; align-content: start; }
+  form.ev label { font-size: 12px; color: var(--muted); display: grid; gap: 3px; }
+  form.ev input, form.ev select, form.ev textarea { font: inherit; padding: 5px 8px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--ink); border-radius: 6px; }
+  form.ev textarea { min-height: 90px; resize: vertical; }
+  form.ev button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--ink);
+    background: var(--ink); color: var(--panel); cursor: pointer; }
+  form.ev .msg2 { font-size: 12px; min-height: 18px; }
+  .st-pass, .st-commit { color: var(--ok); } .st-fail, .st-changes, .st-send_back, .st-retry { color: var(--bad); }
+  .st-queued { color: var(--muted); } .st-need_human { color: var(--warn); font-weight: 600; } .st-closed { color: var(--muted); }
+  tr.tk { cursor: pointer; } tr.tk:hover td { background: var(--bg); } tr.tk.open td { background: var(--bg); }
+  .detail { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px; }
+  .steps { list-style: none; padding: 0; margin: 6px 0; font-size: 13px; }
+  .steps li { display: grid; grid-template-columns: 72px 60px 1fr; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+  .steps .k { color: var(--muted); }
+  pre.diff { max-height: 420px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+             padding: 8px; font: 12px/1.45 Consolas, monospace; white-space: pre; }
+  pre.diff .a { color: var(--ok); } pre.diff .d { color: var(--bad); } pre.diff .h { color: var(--muted); }
+  .btn2 { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 99px; border: 1px solid var(--line);
+          background: var(--bg); color: var(--ink); cursor: pointer; }
 </style>
 </head>
 <body>
@@ -144,6 +168,22 @@
 <div class="stats" id="stats"></div>
 <div class="limits" id="limits"></div>
 <main>
+  <section class="wide">
+    <h2>自动化工单 <span class="mono">（提交 → 去重 → 规则 → 排队 → 派单；黄色「待你决定」需要你处理，合并请自己在本地做，平台不会推送）</span></h2>
+    <div class="auto">
+      <form class="ev" id="evform">
+        <label>类型<select name="kind">
+          <option value="issue">意见</option><option value="bug">报错</option><option value="change">改代码请求</option>
+        </select></label>
+        <label>项目<select name="project" id="evproj"><option value="">（不指定）</option></select></label>
+        <label>标题<input name="title" maxlength="200" required placeholder="一句话说清楚"></label>
+        <label>描述<textarea name="body" maxlength="8000" placeholder="现象、复现步骤、期望结果"></textarea></label>
+        <button type="submit">提交</button>
+        <div class="msg2" id="evmsg"></div>
+      </form>
+      <div><div id="tickets"></div><div id="tdetail"></div></div>
+    </div>
+  </section>
   <section>
     <h2>指挥关系 <span class="mono">（外圈包含内圈 = 外圈在调用内圈）</span></h2>
     <div id="chain"></div>
@@ -165,7 +205,13 @@ const PNAME = { "claude": "Claude Code", "codex": "Codex", "codex-deepseek": "Co
                 "antigravity": "Antigravity" };
 const PINIT = { "claude": "C", "codex": "X", "codex-deepseek": "D", "antigravity": "A" };
 const SNAME = { working: "工作中", waiting: "等待中", idle: "空闲", done: "已完成", failed: "失败",
-                running: "运行中", timeout: "超时" };
+                running: "运行中", timeout: "超时", queued: "排队中", need_human: "待你决定", closed: "已关闭",
+                branch: "建分支", commit: "已提交", no_change: "无新改动", fail: "未通过", pass: "通过", changes: "要修改",
+                send_back: "退回", retry: "重派", dedup: "重复", skip: "跳过" };
+const STAGE = { triage: "核实", code: "改代码", fix: "退回修改", check: "完整检查", review: "审查", merge: "待合并" };
+const KIND = { issue: "意见", bug: "报错", change: "改代码", patrol: "巡检", alert: "告警" };
+const SRC = { manual: "手工", script: "脚本", agent: "agent 上报", schedule: "定时" };
+const STEPK = { event: "事件", run: "派单", commit: "提交", check: "检查", review: "审查", state: "状态" };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const t = ts => ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "";
 const hm = ts => ts ? new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "";
@@ -268,8 +314,52 @@ function renderLimits(s) {
     card("claude", "Claude Code 限额") + card("codex", "Codex 限额") + card("antigravity", "Antigravity 限额");
 }
 
+let openTrace = "", projKey = "";
+function renderTickets(s) {
+  const key = (s.projects || []).join(",");
+  if (key !== projKey) { projKey = key;
+    document.getElementById("evproj").innerHTML = `<option value="">（不指定）</option>` +
+      (s.projects || []).map(p => `<option>${esc(p)}</option>`).join(""); }
+  const T = s.tickets || [];
+  document.getElementById("tickets").innerHTML = T.length ? `<table>
+    <tr><th>创建</th><th>来源</th><th>标题</th><th>状态</th><th>原因 / 结论</th><th>次数</th><th>token</th></tr>
+    ${T.map(k => `<tr class="tk ${openTrace === k.trace_id ? "open" : ""}" data-t="${esc(k.trace_id)}">
+      <td class="mono">${t(k.created_at)}</td>
+      <td>${esc(SRC[k.source] || k.source)} · ${esc(KIND[k.kind] || k.kind)}${k.dup_count > 1 ? ` <span class="q">×${k.dup_count}</span>` : ""}</td>
+      <td>${esc(k.title)}${k.project ? ` <span class="q">${esc(k.project)}</span>` : ""}</td>
+      <td>${tag(k.status)} <span class="q">${esc(STAGE[k.stage] || k.stage)}</span></td>
+      <td class="sum">${esc(k.reason || k.summary)}</td>
+      <td class="mono" style="white-space:nowrap" title="派单 / 重派 / 退回修改">${k.runs} / ${k.attempts} / ${k.fix_rounds}</td>
+      <td class="mono">${k.tokens ? fmtTok(k.tokens) : "—"}</td></tr>`).join("")}</table>`
+    : `<div class="empty">还没有工单。在左边提交一个意见或报错试试。</div>`;
+}
+async function loadDetail() {
+  const el = document.getElementById("tdetail");
+  if (!openTrace) { el.innerHTML = ""; return; }
+  const r = await fetch(`/api/tickets/${encodeURIComponent(openTrace)}`, { cache: "no-store" });
+  if (!r.ok) { el.innerHTML = ""; return; }
+  const d = await r.json();
+  const keepDiff = el.querySelector("pre.diff");
+  el.innerHTML = `<div class="detail"><b>${esc(d.title)}</b> <span class="mono">${esc(d.trace_id)}</span>
+    ${d.branch ? `<div class="q">分支 <span class="mono">${esc(d.branch)}</span> · ${esc(d.diff_stat || "")}
+      · 本地合并：<span class="mono">git merge --no-ff ${esc(d.branch)}</span></div>` : ""}
+    <ul class="steps">${d.steps.map(x => `<li><span class="mono">${hm(x.at)}</span><span class="k">${esc(STEPK[x.kind] || x.kind)}</span>
+      <span>${x.stage ? `<span class="q">${esc(STAGE[x.stage] || x.stage)}</span> ` : ""}${x.status ? tag(x.status) + " " : ""}${x.platform ? `<b>${esc(pname(x.platform))}</b> ` : ""}${esc(x.summary)}${x.ref && x.kind === "check" ? ` <span class="q mono">${esc(x.ref)}</span>` : ""}</span></li>`).join("")}</ul>
+    ${d.branch ? `<button class="btn2" id="showdiff">查看改动</button>` : ""}</div>`;
+  if (keepDiff) el.querySelector(".detail").appendChild(keepDiff);
+}
+async function showDiff() {
+  const r = await fetch(`/api/tickets/${encodeURIComponent(openTrace)}/diff`, { cache: "no-store" });
+  const text = await r.text();
+  const html = esc(text).split("\n").map(l => /^(\+\+\+|---|diff |index |@@)/.test(l) ? `<span class="h">${l}</span>`
+    : l.startsWith("+") ? `<span class="a">${l}</span>` : l.startsWith("-") ? `<span class="d">${l}</span>` : l).join("\n");
+  const el = document.querySelector("#tdetail .detail"); el.querySelector("pre.diff")?.remove();
+  el.insertAdjacentHTML("beforeend", `<pre class="diff">${html}</pre>`);
+}
+
 function render(s) {
   renderLimits(s);
+  renderTickets(s);
   const A = Object.fromEntries(s.agents.map(a => [a.id, a]));
   renderChain(s, A);
   renderChat(s, A);
@@ -283,6 +373,7 @@ function render(s) {
     [active.filter(a => a.role === "main").length, "在岗主 agent"],
     [active.filter(a => a.role === "sub").length, "在岗子 agent"],
     [s.calls.filter(c => c.status === "running").length, "进行中的调用"],
+    [(s.tickets || []).filter(t => t.status === "need_human").length, "待你决定的工单"],
     [dsVal, "DeepSeek 余额", dsNote],
     [finishedCalls.length ? Math.round(100 * done / finishedCalls.length) + "%" : "—", "成功率"],
   ].map(([v, l, n]) => `<div class="stat"><b>${v}</b><span>${l}</span>${n ? `<small>${esc(n)}</small>` : ""}</div>`).join("")
@@ -307,7 +398,7 @@ async function tick() {
   const live = document.getElementById("live");
   try {
     const r = await fetch("/api/state", { cache: "no-store" });
-    last = await r.json(); render(last);
+    last = await r.json(); render(last); loadDetail();
     live.className = "live"; live.textContent = "实时 · " + hm(last.now);
   } catch (e) { live.className = "live off"; live.textContent = "连接中断，重试中"; }
 }
@@ -319,6 +410,26 @@ statsEl.addEventListener("mouseover", e => { const t = e.target.closest("[data-k
 statsEl.addEventListener("mouseout", e => { if (e.target.closest("[data-k]")) statsEl.querySelectorAll(".dim").forEach(x => x.classList.remove("dim")); });
 document.getElementById("chips").addEventListener("click", e => {
   const b = e.target.closest(".chip"); if (!b) return; team = b.dataset.team; last && render(last);
+});
+document.getElementById("tickets").addEventListener("click", e => {
+  const tr = e.target.closest("tr.tk"); if (!tr) return;
+  openTrace = openTrace === tr.dataset.t ? "" : tr.dataset.t;
+  document.getElementById("tdetail").innerHTML = ""; last && renderTickets(last); loadDetail();
+});
+document.getElementById("tdetail").addEventListener("click", e => { if (e.target.id === "showdiff") showDiff(); });
+document.getElementById("evform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = new FormData(e.target), msg = document.getElementById("evmsg");
+  const body = Object.fromEntries(f.entries()); body.source = "manual";
+  try {
+    const r = await fetch("/api/events", { method: "POST", headers: { "Content-Type": "application/json", "X-AgentHub": "1" },
+                                           body: JSON.stringify(body) });
+    const d = await r.json();
+    if (d.error) { msg.style.color = "var(--bad)"; msg.textContent = d.error; return; }
+    msg.style.color = "var(--ok)";
+    msg.textContent = d.deduped ? `和已有工单重复，已计数（第 ${d.dup_count} 次）` : `已提交：${d.trace_id}`;
+    openTrace = d.trace_id; e.target.reset(); tick();
+  } catch (err) { msg.style.color = "var(--bad)"; msg.textContent = "提交失败：" + err; }
 });
 tick(); setInterval(tick, 2000);
 </script>

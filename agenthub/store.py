@@ -56,7 +56,58 @@ CREATE TABLE IF NOT EXISTS mailbox (
     text TEXT NOT NULL,
     at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tickets (
+    trace_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,            -- manual | script | agent | schedule
+    kind TEXT NOT NULL,              -- issue | bug | change | patrol ...
+    project TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    rule_id TEXT NOT NULL DEFAULT '',
+    skill TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'readonly',   -- readonly | pr
+    status TEXT NOT NULL,            -- queued | running | done | need_human | failed | closed
+    stage TEXT NOT NULL DEFAULT 'triage',    -- triage | code | check | review | fix | merge
+    reason TEXT NOT NULL DEFAULT '',
+    priority INTEGER NOT NULL DEFAULT 5,
+    dup_count INTEGER NOT NULL DEFAULT 1,
+    attempts INTEGER NOT NULL DEFAULT 0,     -- 当前阶段失败重派的次数
+    fix_rounds INTEGER NOT NULL DEFAULT 0,   -- 退回修改的轮数
+    runs INTEGER NOT NULL DEFAULT 0,         -- 一共派了几次 agent
+    tokens INTEGER NOT NULL DEFAULT 0,
+    author_platform TEXT NOT NULL DEFAULT '',
+    branch TEXT NOT NULL DEFAULT '',
+    worktree TEXT NOT NULL DEFAULT '',
+    base TEXT NOT NULL DEFAULT '',
+    chain INTEGER NOT NULL DEFAULT 0,        -- 由 agent 上报的事件链深度
+    payload TEXT,                    -- 事件正文，用完即删
+    feedback TEXT,                   -- 交给下一阶段的意见，用完即删
+    summary TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    ended_at REAL
+);
+CREATE TABLE IF NOT EXISTS trace_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trace_id TEXT NOT NULL,
+    at REAL NOT NULL,
+    kind TEXT NOT NULL,              -- event | run | commit | check | review | state
+    stage TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    agent_id TEXT NOT NULL DEFAULT '',
+    call_id TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    ref TEXT NOT NULL DEFAULT ''     -- 日志路径、分支名等
+);
+CREATE TABLE IF NOT EXISTS schedule_runs (
+    id TEXT PRIMARY KEY,
+    last_at REAL NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_mailbox_to ON mailbox(to_id);
+CREATE INDEX IF NOT EXISTS idx_tickets_fp ON tickets(fingerprint, created_at);
+CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status, priority, created_at);
+CREATE INDEX IF NOT EXISTS idx_steps_trace ON trace_steps(trace_id, id);
 CREATE INDEX IF NOT EXISTS idx_calls_started ON calls(started_at);
 CREATE INDEX IF NOT EXISTS idx_comms_at ON comms(at);
 """
@@ -83,6 +134,9 @@ class Store:
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(calls)")}
             if "tokens" not in cols:
                 self._db.execute("ALTER TABLE calls ADD COLUMN tokens INTEGER")
+            cols = {r[1] for r in self._db.execute("PRAGMA table_info(agents)")}
+            if "outcome" not in cols:
+                self._db.execute("ALTER TABLE agents ADD COLUMN outcome TEXT")
             self._db.execute("PRAGMA journal_mode=WAL")
 
     # ---- 内部工具 ----
@@ -226,3 +280,79 @@ class Store:
             """SELECT id, caller_id, callee_id, platform, responsibility, status, summary,
                       tokens, started_at, ended_at FROM calls ORDER BY started_at DESC LIMIT ?""",
             (limit,))
+
+    # ---- agent 回执 ----
+    def set_outcome(self, agent_id: str, outcome: str) -> None:
+        self._x("UPDATE agents SET outcome=? WHERE id=?", (outcome, agent_id))
+
+    # ---- tickets（自动化工单）----
+    TICKET_FIELDS = {
+        "status", "stage", "reason", "priority", "dup_count", "attempts", "fix_rounds", "runs",
+        "tokens", "author_platform", "branch", "worktree", "base", "payload", "feedback",
+        "summary", "ended_at", "rule_id", "skill", "mode",
+    }
+
+    def create_ticket(self, **f: Any) -> dict[str, Any]:
+        now = time.time()
+        f.setdefault("created_at", now)
+        f.setdefault("updated_at", now)
+        cols = list(f)
+        self._x(f"INSERT INTO tickets({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                tuple(f[c] for c in cols))
+        return self.ticket(f["trace_id"])  # type: ignore[return-value]
+
+    def ticket(self, trace_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM tickets WHERE trace_id=?", (trace_id,))
+
+    def update_ticket(self, trace_id: str, **f: Any) -> None:
+        bad = set(f) - self.TICKET_FIELDS
+        if bad:
+            raise ValueError(f"unknown ticket fields {bad}")
+        f["updated_at"] = time.time()
+        sets = ", ".join(f"{k}=?" for k in f)
+        self._x(f"UPDATE tickets SET {sets} WHERE trace_id=?", (*f.values(), trace_id))
+
+    def find_dup(self, fingerprint: str, since: float) -> dict[str, Any] | None:
+        return self._one("""SELECT * FROM tickets WHERE fingerprint=? AND created_at>=?
+                            ORDER BY created_at DESC LIMIT 1""", (fingerprint, since))
+
+    def next_queued(self, exclude: set[str]) -> dict[str, Any] | None:
+        for t in self._all("""SELECT * FROM tickets WHERE status='queued'
+                              ORDER BY priority ASC, created_at ASC LIMIT 50"""):
+            if t["trace_id"] not in exclude:
+                return t
+        return None
+
+    def requeue_running(self) -> int:
+        """服务重启时，把上次没跑完的工单放回队列。"""
+        return self._x("UPDATE tickets SET status='queued' WHERE status='running'").rowcount
+
+    def tickets(self, limit: int = 100) -> list[dict[str, Any]]:
+        return self._all("""SELECT trace_id, source, kind, project, title, rule_id, skill, mode,
+                                   status, stage, reason, priority, dup_count, attempts, fix_rounds,
+                                   runs, tokens, author_platform, branch, summary, created_at,
+                                   updated_at, ended_at
+                            FROM tickets ORDER BY created_at DESC LIMIT ?""", (limit,))
+
+    def ticket_by_agent(self, agent_id: str) -> dict[str, Any] | None:
+        """agent 是哪张工单派出来的。"""
+        return self._one("""SELECT t.* FROM trace_steps s JOIN tickets t ON t.trace_id=s.trace_id
+                            WHERE s.agent_id=? ORDER BY s.id DESC LIMIT 1""", (agent_id,))
+
+    def add_step(self, trace_id: str, kind: str, **f: Any) -> None:
+        cols = ["trace_id", "at", "kind"] + list(f)
+        vals = [trace_id, time.time(), kind] + [("" if v is None else v) for v in f.values()]
+        self._x(f"INSERT INTO trace_steps({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                tuple(vals))
+
+    def steps(self, trace_id: str) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM trace_steps WHERE trace_id=? ORDER BY id", (trace_id,))
+
+    # ---- 定时任务 ----
+    def schedule_last(self, sid: str) -> float | None:
+        r = self._one("SELECT last_at FROM schedule_runs WHERE id=?", (sid,))
+        return r["last_at"] if r else None
+
+    def schedule_mark(self, sid: str, at: float) -> None:
+        self._x("""INSERT INTO schedule_runs(id, last_at) VALUES(?,?)
+                   ON CONFLICT(id) DO UPDATE SET last_at=excluded.last_at""", (sid, at))
