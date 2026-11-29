@@ -93,6 +93,34 @@ class Hub:
         self.quota = Quota()
         self.limits = Limits()
         self.auto = Automation(self, rules)
+        # 桥接平台（没有命令行的 agent，例如 Windows 版 Antigravity）：任务排队，
+        # 由该平台里常驻的桥接进程来取，结果靠子 agent 自己 hub_done 交回。
+        self.bridge_jobs: dict[str, list[dict]] = {}
+        self.bridge_seen: dict[str, float] = {}
+        self.bridge_events: dict[str, dict] = {}
+
+    BRIDGE_ONLINE_SEC = 60
+
+    def bridge_online(self, platform: str) -> bool:
+        return time.time() - self.bridge_seen.get(platform, 0) < self.BRIDGE_ONLINE_SEC
+
+    def bridge_next(self, platform: str) -> dict | None:
+        """桥接进程轮询：登记心跳并取走一个待办。"""
+        self.bridge_seen[platform] = time.time()
+        q = self.bridge_jobs.get(platform) or []
+        return q.pop(0) if q else None
+
+    def bridge_update(self, call_id: str, status: str, info: str = "") -> dict:
+        """桥接进程回报：started（已开对话）/ finished（对话结束）/ failed（开不了）。"""
+        c = self.store.call(call_id)
+        if not c:
+            return {"error": f"未知 call_id {call_id}"}
+        if status not in ("started", "finished", "failed"):
+            return {"error": "status 只能是 started|finished|failed"}
+        self.bridge_events[call_id] = {"status": status, "info": _clip(info, 2000)}
+        if status == "started":
+            self.store.set_status(c["callee_id"], "working", note=_clip(info, 200) or "已开对话")
+        return {"ok": True}
 
     # ---------- 工具实现 ----------
     def register(self, platform: str, responsibility: str, role: str = "main",
@@ -138,7 +166,9 @@ class Hub:
         return {"agents": [{"id": a["id"], "platform": a["platform"], "role": a["role"],
                             "responsibility": a["responsibility"], "status": a["status"],
                             "parent": a["parent_id"], "note": a["note"]} for a in rows[:50]],
-                "callable_platforms": sorted(self.specs)}
+                "callable_platforms": sorted(p for p in self.specs
+                                             if self.specs[p].get("mode") != "bridge"
+                                             or self.bridge_online(p))}
 
     async def call(self, caller_id: str, platform: str, responsibility: str, task: str,
                    cwd: str, write: bool = False, timeout_min: int | None = None,
@@ -156,14 +186,19 @@ class Hub:
             return {"error": f"cwd 不存在：{cwd}"}
         if write and not (self.allow_write or grant_write):
             return {"error": "AgentHub 默认不允许子 agent 写文件；需要时由用户设置 AGENTHUB_ALLOW_WRITE=1"}
+        bridged = self.specs[platform].get("mode") == "bridge"
+        if bridged and not self.bridge_online(platform):
+            return {"error": f"{platform} 的桥接不在线：请先打开 {platform} 并启用 AgentHub 桥接"
+                             "（见 config/snippets/antigravity.md），或换别的平台"}
         sub = self.store.register(platform, _clip(responsibility, 200), role="sub",
                                   parent_id=caller_id, status="waiting")
         call_id = self.store.start_call(caller_id, sub["id"], platform, sub["responsibility"])
         self.store.set_status(caller_id, "waiting", note=f"等待 {sub['id']}")
         self.events[call_id] = asyncio.Event()
         timeout_s = 60 * (timeout_min or self.s.default_timeout_min)
-        t = asyncio.create_task(self._run(call_id, sub["id"], caller_id, platform, task, cwd,
-                                          write, timeout_s))
+        runner = self._run_bridge if bridged else self._run
+        t = asyncio.create_task(runner(call_id, sub["id"], caller_id, platform, task, cwd,
+                                       write, timeout_s))
         self.tasks.add(t)
         t.add_done_callback(self.tasks.discard)
         return {"call_id": call_id, "sub_agent_id": sub["id"]}
@@ -199,6 +234,53 @@ class Hub:
             if caller and caller["status"] == "waiting":
                 self.store.set_status(caller_id, "working", note="")
         finally:
+            ev = self.events.get(call_id)
+            if ev:
+                ev.set()
+
+    async def _run_bridge(self, call_id: str, sub_id: str, caller_id: str, platform: str,
+                          task: str, cwd: str, write: bool, timeout_s: float) -> None:
+        """不占并发名额（对方自己跑），只排队并等子 agent 的 hub_done。"""
+        spec = self.specs[platform]
+        prompt = self._sub_prompt(sub_id, caller_id, platform, task) + (
+            f"\n\n工作目录：{cwd}（用绝对路径读文件）。"
+            "完成后务必先调用 agenthub 的 hub_done 交回结论，否则上级拿不到结果。")
+        self.bridge_jobs.setdefault(platform, []).append({
+            "call_id": call_id, "sub_agent_id": sub_id, "prompt": prompt, "cwd": cwd,
+            "model": spec.get("model", ""), "title": f"AgentHub {sub_id}"})
+        status, output = "timeout", "超时：子 agent 没有在时限内调用 hub_done"
+        deadline = time.monotonic() + timeout_s
+        grace_until = None
+        try:
+            while time.monotonic() < deadline:
+                await asyncio.sleep(1)
+                sub = self.store.agent(sub_id) or {}
+                if sub.get("status") == "done":
+                    status, output = "done", sub.get("summary") or ""
+                    break
+                ev = self.bridge_events.get(call_id) or {}
+                if ev.get("status") == "failed":
+                    status, output = "failed", ev.get("info") or "桥接开对话失败"
+                    break
+                if ev.get("status") == "finished":
+                    # 对话已停但还没 hub_done：给 20 秒余量，之后按失败处理并带上对话摘要
+                    grace_until = grace_until or time.monotonic() + 20
+                    if time.monotonic() > grace_until:
+                        status = "failed"
+                        output = "对话结束但没有调用 hub_done。对话摘要：" + (ev.get("info") or "无")
+                        break
+            if status == "timeout":
+                q = self.bridge_jobs.get(platform) or []
+                self.bridge_jobs[platform] = [j for j in q if j["call_id"] != call_id]
+            summary = _clip(output, self.s.max_summary_chars)
+            self.store.finish_call(call_id, status, summary, output, None)
+            self.store.set_status(sub_id, "done" if status == "done" else "failed",
+                                  note=status, summary=summary)
+            caller = self.store.agent(caller_id)
+            if caller and caller["status"] == "waiting":
+                self.store.set_status(caller_id, "working", note="")
+        finally:
+            self.bridge_events.pop(call_id, None)
             ev = self.events.get(call_id)
             if ev:
                 ev.set()
@@ -256,6 +338,10 @@ class Hub:
             "projects": sorted(self.auto.projects),
             "project_state": self.auto.projects_state(),
             "ops": self.store.ops(20),
+            "bridges": {p: {"online": self.bridge_online(p),
+                            "last_seen": self.bridge_seen.get(p),
+                            "queued": len(self.bridge_jobs.get(p) or [])}
+                        for p, sp in self.specs.items() if sp.get("mode") == "bridge"},
         }
 
 
@@ -338,6 +424,31 @@ def build_server(hub: Hub) -> MCPServer:
     def _local(request: Request) -> bool:
         return not request.client or request.client.host in ("127.0.0.1", "::1", "localhost", "testclient")
 
+    def _bridge_ok(request: Request) -> bool:
+        # 自定义请求头让浏览器网页无法跨站伪造请求（需要预检，而这里不响应 CORS）
+        return _local(request) and request.headers.get("x-agenthub-bridge") == "1"
+
+    @mcp.custom_route("/api/bridge/{platform}/next", methods=["POST"], include_in_schema=False)
+    async def bridge_next(request: Request) -> Response:
+        if not _bridge_ok(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        platform = request.path_params["platform"]
+        if hub.specs.get(platform, {}).get("mode") != "bridge":
+            return JSONResponse({"error": f"{platform} 不是桥接平台"}, status_code=404)
+        return JSONResponse({"job": hub.bridge_next(platform)})
+
+    @mcp.custom_route("/api/bridge/update", methods=["POST"], include_in_schema=False)
+    async def bridge_update(request: Request) -> Response:
+        if not _bridge_ok(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "bad json"}, status_code=400)
+        return JSONResponse(hub.bridge_update(str(body.get("call_id", "")),
+                                              str(body.get("status", "")),
+                                              str(body.get("info", ""))))
+
     @mcp.custom_route("/api/events", methods=["POST"], include_in_schema=False)
     async def post_event(request: Request) -> Response:
         # 自定义请求头挡住别的网页偷偷往本机发请求（跨站请求带不了这个头）
@@ -407,7 +518,7 @@ def build_server(hub: Hub) -> MCPServer:
 
     @mcp.custom_route("/api/limits/claude", methods=["POST"], include_in_schema=False)
     async def claude_limits(request: Request) -> Response:
-        if request.client and request.client.host not in ("127.0.0.1", "::1", "localhost"):
+        if not _local(request):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         try:
             body = await request.json()

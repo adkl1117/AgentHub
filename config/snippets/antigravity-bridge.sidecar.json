@@ -1,0 +1,17 @@
+{
+  "command": "D:\AgentHub\.venv\Scripts\python.exe",
+  "args": ["-m", "agenthub.antigravity_bridge"],
+  "env": {"AGENTHUB_HOME": "D:\AgentHub", "PYTHONPATH": "D:\AgentHub"},
+  "restart_policy": "always",
+  "display_name": "AgentHub 桥接",
+  "description": "让 AgentHub 能把 Antigravity 当子 agent 调用：从 AgentHub 取排队的任务，在 Antigravity 里新开对话，子 agent 用 hub_done 交回结果。",
+  "agent_permissions": {
+    "access_grants": [
+      "mcp(agenthub/hub_register)",
+      "mcp(agenthub/hub_status)",
+      "mcp(agenthub/hub_send)",
+      "mcp(agenthub/hub_inbox)",
+      "mcp(agenthub/hub_done)"
+    ]
+  }
+}

@@ -358,11 +358,13 @@ function renderLimits(s) {
       return `<div class="row"><span>${label}</span><div class="bar"><i class="${cls}" style="width:${u}%"></i></div><b>${u.toFixed(0)}%</b></div>
               <div class="rs">${w.stale ? "已重置，等待新数据" : "已用 · " + untilStr(w.resets_at, s.now)}</div>`; };
     const body = row("five_hour", "5 小时") + row("seven_day", "每周");
+    const br = (s.bridges || {})[p];
+    const bridge = br ? `<div class="hint">可被调用（桥接）：${br.online ? "在线" : "离线，请打开 Antigravity 并启用“AgentHub 桥接”"}${br.queued ? ` · 排队 ${br.queued}` : ""}</div>` : "";
     const old = v.at && s.now - v.at > 600;
     const src = v.source ? `<span class="rs">来自 ${esc(v.source)} · ${hm(v.at)}${old ? " · ⚠ 数据较旧" : ""}</span>` : "";
     const tip = old && p === "claude" ? `<div class="rs">Claude Code 打开时每分钟更新；关着时保持最后一次的数字</div>` : "";
     return `<div class="lim c-${p}"><h3><span class="dot"></span>${name}${src}</h3>
-      ${body || `<div class="hint">${esc(v.hint || "暂无数据")}</div>`}${tip}</div>`;
+      ${body || `<div class="hint">${esc(v.hint || "暂无数据")}</div>`}${tip}${bridge}</div>`;
   };
   document.getElementById("limits").innerHTML =
     card("claude", "Claude Code 限额") + card("codex", "Codex 限额") + card("antigravity", "Antigravity 限额");

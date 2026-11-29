@@ -144,3 +144,38 @@ def test_codex_limits_prefer_newest_event_over_newest_file(tmp_path):
     _os.utime(new, (1000, 1000))
     r = read_codex_limits(tmp_path)
     assert r["five_hour"]["used"] == 100.0
+
+
+def test_bridge_platform_roundtrip(tmp_path):
+    from agenthub.config import Settings
+    from agenthub.server import Hub
+    from agenthub.store import Store
+
+    hub = Hub(Settings(home=tmp_path), store=Store(tmp_path / "b.db"),
+              agents={"ag": {"mode": "bridge", "model": "flash"}})
+
+    async def go():
+        main = hub.register("claude", "主控")["agent_id"]
+        r = await hub.call(main, "ag", "查资料", "x", str(tmp_path))
+        assert "error" in r and "桥接不在线" in r["error"]
+        assert "ag" not in hub.list_agents()["callable_platforms"]
+        assert hub.bridge_next("ag") is None  # 心跳
+        assert "ag" in hub.list_agents()["callable_platforms"]
+        r = await hub.call(main, "ag", "查资料", "列出文件", str(tmp_path))
+        await asyncio.sleep(0)
+        job = hub.bridge_next("ag")
+        assert job["call_id"] == r["call_id"] and job["model"] == "flash"
+        assert r["sub_agent_id"] in job["prompt"] and "hub_done" in job["prompt"]
+        assert hub.bridge_update(r["call_id"], "started", "对话 c1") == {"ok": True}
+        hub.done(r["sub_agent_id"], "找到 3 个文件")
+        res = await hub.result(r["call_id"], wait_sec=10)
+        assert res["status"] == "done" and res["summary"] == "找到 3 个文件"
+
+        r2 = await hub.call(main, "ag", "会失败", "x", str(tmp_path))
+        await asyncio.sleep(0)
+        hub.bridge_next("ag")
+        hub.bridge_update(r2["call_id"], "failed", "开不了对话")
+        res2 = await hub.result(r2["call_id"], wait_sec=10)
+        assert res2["status"] == "failed" and "开不了对话" in res2["output"]
+        assert hub.snapshot()["bridges"]["ag"]["online"] is True
+    asyncio.run(go())

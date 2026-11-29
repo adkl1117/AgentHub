@@ -10,7 +10,7 @@
 ```
 Claude Code ─┐                       ┌─> claude -p ...
 Codex ───────┼─ MCP (HTTP) ─> AgentHub ─┼─> codex exec ...（可用 DeepSeek 配置档）
-Antigravity ─┘   127.0.0.1:8765      └─> agy -p ...
+Antigravity ─┘   127.0.0.1:8765      └─> Antigravity：桥接 sidecar 开新对话（见下文）
                     │
                     ├─ D:\AgentHub\data\hub.db（职责 / 成果 / 时间）
                     └─ http://127.0.0.1:8765/ 控制台
@@ -43,8 +43,9 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 | 工具 | 说明 |
 |---|---|
 | Claude Code | [`config/snippets/claude-code.md`](config/snippets/claude-code.md)：一条 `claude mcp add` 命令 |
-| Codex + DeepSeek | 把 [`config/snippets/codex-config.toml`](config/snippets/codex-config.toml) 追加到 `%USERPROFILE%\.codex\config.toml`，并设置环境变量 `DEEPSEEK_API_KEY` |
-| Antigravity | [`config/snippets/antigravity.md`](config/snippets/antigravity.md)：合并进 `%USERPROFILE%\.gemini\config\mcp_config.json` |
+| Codex + DeepSeek | 把 [`config/snippets/codex-config.toml`](config/snippets/codex-config.toml) 追加到 `%USERPROFILE%\.codex\config.toml`（已有 `[model_providers.deepseek]` 就跳过那一段），把 [`codex-deepseek.config.toml`](config/snippets/codex-deepseek.config.toml) 存成 `%USERPROFILE%\.codex\deepseek.config.toml`，并设置环境变量 `DEEPSEEK_API_KEY` |
+| Antigravity | [`config/snippets/antigravity.md`](config/snippets/antigravity.md)：合并进 `%USERPROFILE%\.gemini\config\mcp_config.json`。Windows 版没有 `agy` 命令行，别的 agent 要调它得装“AgentHub 桥接” sidecar 并在 Automations 面板启用，同一文件里有步骤 |
+| Claude 桌面版的聊天 | 聊天只认 stdio，用转接程序 `agenthub.stdio_proxy`：把 [`config/snippets/claude-desktop.json`](config/snippets/claude-desktop.json) 的 `mcpServers` 合并进 `claude_desktop_config.json`（商店版在 `%LOCALAPPDATA%\Claude-Data\claude_<id>\`），完全退出桌面版再打开。网页版 claude.ai 和云端会话连不到本机，用不了 |
 
 这些配置文件本身在 C 盘用户目录里，因为它们属于各个工具，我们只往里加几行。
 

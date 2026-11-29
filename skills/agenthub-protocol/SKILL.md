@@ -25,6 +25,7 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 | 结束 | `hub_status(agent_id, "done")` | `hub_done(agent_id, summary)`，最终回复只写结论 |
 
 `platform` 填 `claude`、`codex`、`codex-deepseek` 或 `antigravity`。
+`antigravity` 最便宜（默认 flash 模型），适合查资料、读代码、整理清单这类简单子任务；它要求 Antigravity 开着且桥接在线，`hub_agents` 的 `callable_platforms` 里没有它就换别的平台。
 `responsibility` 用一句话写清楚，例如"实现登录接口并补单元测试"。
 
 ## 3. 派活（主 agent）
