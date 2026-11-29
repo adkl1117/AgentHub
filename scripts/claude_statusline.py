@@ -31,7 +31,9 @@ def main() -> None:
         w = rl.get(key) or {}
         if isinstance(w.get("used_percentage"), (int, float)):
             parts.append(f"{label} {w['used_percentage']:.0f}%")
-    sys.stdout.write(" · ".join(parts))
+    # Windows 下默认按 GBK 输出，Claude Code 按 UTF-8 读，会显示成乱码，所以直接写 UTF-8 字节
+    sys.stdout.buffer.write(" · ".join(parts).encode("utf-8"))
+    sys.stdout.flush()
 
 
 if __name__ == "__main__":
