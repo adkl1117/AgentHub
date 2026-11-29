@@ -127,3 +127,20 @@ def test_install_claude_statusline(tmp_path):
     assert cfg["model"] == "opus" and "claude_statusline.py" in cfg["statusLine"]["command"]
     assert cfg["statusLine"]["refreshInterval"] == 60 and (tmp_path / "settings.json.bak").exists()
     assert "已写入" in m.install(f)  # 已是 AgentHub 的状态栏时可直接更新
+
+
+def test_codex_limits_prefer_newest_event_over_newest_file(tmp_path):
+    import json as _j, os as _os
+    from agenthub.limits import read_codex_limits
+    d = tmp_path / "sessions"
+    d.mkdir()
+
+    def ev(ts, used):
+        return _j.dumps({"timestamp": ts, "type": "event_msg", "payload": {"rate_limits": {
+            "primary": {"used_percent": used, "window_minutes": 300, "resets_at": 9999999999}}}})
+    new, old = d / "rollout-new.jsonl", d / "rollout-old.jsonl"
+    new.write_text(ev("2026-11-29T22:22:05.125Z", 100.0) + "\n")
+    old.write_text(ev("2026-10-27T22:14:33.710Z", 11.0) + "\n")  # 旧会话被续上，文件 mtime 更新
+    _os.utime(new, (1000, 1000))
+    r = read_codex_limits(tmp_path)
+    assert r["five_hour"]["used"] == 100.0

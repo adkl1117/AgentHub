@@ -12,6 +12,7 @@ import json
 import os
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -33,37 +34,57 @@ def read_codex_limits(home: Path | None = None, max_files: int = 5) -> dict[str,
     if not root.is_dir():
         return None
     files = sorted(root.rglob("rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    # 旧会话被续上时 mtime 也会变新，所以不能只看最新的文件：比较每个文件最后一条限额记录的时间戳
+    best: tuple[float, dict[str, Any]] | None = None
     for f in files[:max_files]:
+        found = _last_codex_limits(f)
+        if found and (best is None or found[0] > best[0]):
+            best = found
+    return best[1] if best else None
+
+
+def _ts(value: Any, fallback: float) -> float:
+    if isinstance(value, str):
         try:
-            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+    return fallback
+
+
+def _last_codex_limits(f: Path) -> tuple[float, dict[str, Any]] | None:
+    try:
+        lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+        mtime = f.stat().st_mtime
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if '"rate_limits"' not in line:
             continue
-        for line in reversed(lines):
-            if '"rate_limits"' not in line:
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        payload = ev.get("payload", ev) if isinstance(ev, dict) else {}
+        rl = payload.get("rate_limits") if isinstance(payload, dict) else None
+        if not isinstance(rl, dict):
+            continue
+        at = _ts(ev.get("timestamp"), mtime)
+        out: dict[str, Any] = {"source": "本机会话记录", "at": at}
+        for key in ("primary", "secondary"):
+            w = rl.get(key) or {}
+            mins = w.get("window_minutes") or w.get("window_duration_mins")
+            resets = w.get("resets_at")
+            if resets is None and isinstance(w.get("resets_in_seconds"), (int, float)):
+                resets = at + w["resets_in_seconds"]
+            win = _window(w.get("used_percent"), resets, mins)
+            if not win:
                 continue
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            payload = ev.get("payload", ev) if isinstance(ev, dict) else {}
-            rl = payload.get("rate_limits") if isinstance(payload, dict) else None
-            if not isinstance(rl, dict):
-                continue
-            out: dict[str, Any] = {"source": "本机会话记录", "at": f.stat().st_mtime}
-            for key in ("primary", "secondary"):
-                w = rl.get(key) or {}
-                mins = w.get("window_minutes") or w.get("window_duration_mins")
-                resets = w.get("resets_at")
-                if resets is None and isinstance(w.get("resets_in_seconds"), (int, float)):
-                    resets = f.stat().st_mtime + w["resets_in_seconds"]
-                win = _window(w.get("used_percent"), resets, mins)
-                if not win:
-                    continue
-                slot = "five_hour" if mins == 300 else "seven_day" if mins == 10080 else (
-                    "five_hour" if key == "primary" else "seven_day")
-                out[slot] = win
-            if "five_hour" in out or "seven_day" in out:
-                return out
+            slot = "five_hour" if mins == 300 else "seven_day" if mins == 10080 else (
+                "five_hour" if key == "primary" else "seven_day")
+            out[slot] = win
+        if "five_hour" in out or "seven_day" in out:
+            return at, out
     return None
 
 
