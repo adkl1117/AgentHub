@@ -146,3 +146,36 @@ def test_flows_view_data(pr_hub):
     assert row["code_mode"] and row["current_agent"] == ""      # 处理完就清空处理人
     assert {s["platform"] for s in row["steps"] if s["kind"] == "run"} == {"fake", "fake2"}
     assert "payload" not in row
+
+
+def test_assignee_and_play_file(pr_hub, repo):
+    pr_hub.auto.cfg["rules"][0]["mode"] = "auto_merge"
+    assert "error" in pr_hub.auto.ingest({**ev("change", "x", "WANT_CODE", "demo"), "assignee": "nobody"}, "manual")
+    r = pr_hub.auto.ingest({**ev("change", "指定 fake2 来写", "WANT_CODE", "demo"), "assignee": "fake2"}, "manual")
+    run(pr_hub.auto.drain(90))
+    t = pr_hub.store.ticket(r["trace_id"])
+    assert t["author_platform"] == "fake2" and t["status"] == "done"
+    reviews = [s["platform"] for s in pr_hub.store.steps(r["trace_id"]) if s["kind"] == "review"]
+    assert reviews == ["fake"]                                  # 审查自动换成另一个
+    # 演示项目的静态文件：只能读项目目录里的文件
+    pr_hub.auto.cfg["projects"]["demo"]["play"] = "README.md"
+    assert pr_hub.auto.play_file("demo", "README.md")
+    assert pr_hub.auto.play_file("demo", "../hub.db") is None
+    assert pr_hub.auto.play_file("demo", ".git/config") is None
+
+
+def test_rules_hot_reload(tmp_path, specs):
+    import json
+    from agenthub.config import Settings
+    from agenthub.server import Hub
+    from agenthub.store import Store
+    s = Settings(home=tmp_path)
+    h = Hub(s, store=Store(tmp_path / "hub.db"), agents=specs)   # 从文件读规则
+    assert "newproj" not in h.auto.projects
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "rules.json").write_text(json.dumps({"projects": {"newproj": {"path": str(tmp_path)}}, "rules": []}))
+    assert h.auto.maybe_reload() and "newproj" in h.auto.projects
+    (tmp_path / "config" / "rules.json").write_text("{坏掉的 json")
+    import os, time as _t
+    os.utime(tmp_path / "config" / "rules.json", (_t.time() + 5, _t.time() + 5))
+    assert not h.auto.maybe_reload() and "newproj" in h.auto.projects   # 读坏了就保留旧规则

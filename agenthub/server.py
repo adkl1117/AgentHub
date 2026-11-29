@@ -309,8 +309,19 @@ def build_server(hub: Hub) -> MCPServer:
                                 "fingerprint": fingerprint}, "agent", reporter_id=agent_id)
 
     @mcp.custom_route("/", methods=["GET"], include_in_schema=False)
+    async def app_shell(request: Request) -> Response:
+        return FileResponse(WEB_DIR / "app.html")
+
+    @mcp.custom_route("/console", methods=["GET"], include_in_schema=False)
     async def index(request: Request) -> Response:
         return FileResponse(WEB_DIR / "index.html")
+
+    @mcp.custom_route("/play/{project}/{path:path}", methods=["GET"], include_in_schema=False)
+    async def play(request: Request) -> Response:
+        f = hub.auto.play_file(request.path_params["project"], request.path_params["path"])
+        if not f:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return FileResponse(f, headers={"Cache-Control": "no-store"})
 
     @mcp.custom_route("/flow", methods=["GET"], include_in_schema=False)
     async def flow_page(request: Request) -> Response:

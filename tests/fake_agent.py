@@ -31,6 +31,11 @@ if "[AgentHub 工单]" in task:
             sys.exit(3)
         reply("要改 out.txt\nOUTCOME: need_code" if "WANT_CODE" in task else "不是问题，已答复\nOUTCOME: ok")
     if stage == "code":
+        target = re.search(r"目标文件：(\S+)", task)
+        if target:   # 跨 agent 演示：在分到的模块文件末尾加一行，模拟改代码
+            with open(target.group(1), "a", encoding="utf-8") as f:
+                f.write(f"\n// {agent_id} 完成了这个模块\n")
+            reply("模块写好了\nOUTCOME: ok")
         Path("out.txt").write_text("bad" if "BAD_FIRST" in task else "good", encoding="utf-8")
         Path(".agenthub/notes").mkdir(parents=True, exist_ok=True)
         Path(f".agenthub/notes/{agent_id}.md").write_text("笔记", encoding="utf-8")

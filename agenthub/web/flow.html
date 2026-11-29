@@ -61,7 +61,7 @@
   .lg { width: 14px; height: 14px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 9px; color: #fff; font-weight: 700; }
 
   /* 工作串：一行一条流水线 */
-  .flow { display: grid; grid-template-columns: 290px 1fr 210px; gap: 18px; align-items: center;
+  .flow { display: grid; grid-template-columns: minmax(200px, 260px) 1fr 190px; gap: 18px; align-items: center;
           padding: 14px 6px; border-top: 1px solid var(--line); cursor: pointer; }
   .flow:first-of-type { border-top: none; }
   .flow:hover { background: color-mix(in srgb, var(--soft) 60%, transparent); }
@@ -81,7 +81,7 @@
   }
 
   .pipe { display: flex; align-items: flex-start; min-width: 0; overflow-x: auto; padding: 4px 2px 2px; }
-  .node { flex: 1 1 0; min-width: 92px; display: grid; justify-items: center; gap: 4px; position: relative; text-align: center; }
+  .node { flex: 1 1 0; min-width: 66px; display: grid; justify-items: center; gap: 4px; position: relative; text-align: center; }
   .node::before { content: ""; position: absolute; top: 13px; right: 50%; width: 100%; height: 3px; background: var(--line); z-index: 0; }
   .node:first-child::before { display: none; }
   .node.done::before, .node.cur::before, .node.warn::before, .node.bad::before { background: var(--done); }
@@ -97,7 +97,7 @@
   .node .nm { font-size: 12px; font-weight: 600; }
   .node.todo .nm, .node.skip .nm { color: var(--muted); font-weight: 400; }
   .who { display: flex; gap: 3px; flex-wrap: wrap; justify-content: center; }
-  .who .p { font-size: 11px; padding: 0 6px; border-radius: 99px; background: var(--soft); color: var(--ink); white-space: nowrap; border: 1px solid var(--line); }
+  .who .p { font-size: 10.5px; padding: 0 5px; border-radius: 99px; background: var(--soft); color: var(--ink); white-space: nowrap; border: 1px solid var(--line); }
   .who .p b { color: var(--accent); font-weight: 700; margin-right: 2px; }
   .loop { font-size: 11px; color: var(--accent); font-weight: 600; }
   .loop::before { content: "↺ "; }
@@ -131,6 +131,8 @@
   table.alt { width: 100%; border-collapse: collapse; font-size: 13px; }
   table.alt th, table.alt td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
   details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  body.embed header { display: none; }
+  body.embed .wrap { padding-top: 18px; }
 </style>
 </head>
 <body>
@@ -138,7 +140,7 @@
   <h1>AgentHub <span>工作串</span></h1>
   <span id="live" class="live">实时</span>
   <span class="sp"></span>
-  <a href="/" style="font-size:13px">← 回到控制台（待你决定、提交工单）</a>
+  <a href="/#flow" style="font-size:13px">← 打开带侧边栏的界面</a>
 </header>
 <div class="wrap">
   <div class="top">
@@ -165,7 +167,9 @@
 </div>
 <div id="tip"></div>
 <script>
+if (new URLSearchParams(location.search).get("embed")) document.body.classList.add("embed");
 const PNAME = { "claude": "Claude Code", "codex": "Codex", "codex-deepseek": "Codex·DeepSeek", "antigravity": "Antigravity", "agenthub": "AgentHub" };
+const PSHORT = { "claude": "Claude", "codex": "Codex", "codex-deepseek": "DeepSeek", "antigravity": "Antigravity", "agenthub": "AgentHub" };
 const PINIT = { "claude": "C", "codex": "X", "codex-deepseek": "D", "antigravity": "A", "agenthub": "H" };
 const KIND = { issue: "意见", bug: "报错", change: "改代码", patrol: "巡检", alert: "告警" };
 const SRC = { manual: "手工", script: "脚本", agent: "agent 上报", schedule: "定时" };
@@ -219,7 +223,7 @@ function build(t) {
 function nodeHTML(t, n) {
   const icon = n.state === "done" ? "✓" : n.state === "warn" ? "!" : n.state === "bad" ? "×" : "";
   const live = n.state === "cur" && t.status === "running" ? "live" : "";
-  const people = Object.entries(n.who).map(([p, k]) => `<span class="p"><b>${esc(PINIT[p] || "?")}</b>${esc(pname(p))}${k > 1 ? " ×" + k : ""}</span>`).join("");
+  const people = Object.entries(n.who).map(([p, k]) => `<span class="p" title="${esc(pname(p))}"><b>${esc(PINIT[p] || "?")}</b>${esc(PSHORT[p] || p)}${k > 1 ? " ×" + k : ""}</span>`).join("");
   const loop = n.st === "code" && t.fix_rounds ? `<span class="loop">退回 ${t.fix_rounds} 轮</span>` : "";
   const label = n.st === "end" && t.status === "closed" ? "已关闭" : SNAME[n.st];
   const tipLines = [label, ...Object.entries(n.who).map(([p, k]) => `处理人：${pname(p)}${k ? `（${k} 次）` : "（处理中）"}`),

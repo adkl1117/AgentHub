@@ -132,6 +132,7 @@ TICKET_MIGRATIONS = {
     "last_platform": "TEXT NOT NULL DEFAULT ''",  # 最近一次派单用的平台
     "current_agent": "TEXT NOT NULL DEFAULT ''",  # 正在处理的人：「平台|agent_id」，没人在处理时为空
     "current_since": "REAL",                      # 当前处理人从什么时候开始
+    "assignee": "TEXT NOT NULL DEFAULT ''",       # 事件里指定的写代码平台（跨 agent 分工用）
 }
 
 
@@ -357,7 +358,7 @@ class Store:
                                    status, stage, reason, priority, dup_count, attempts, fix_rounds,
                                    runs, tokens, author_platform, branch, summary, created_at,
                                    updated_at, ended_at, merge_commit, last_platform,
-                                   current_agent, current_since
+                                   current_agent, current_since, assignee
                             FROM tickets ORDER BY created_at DESC LIMIT ?""", (limit,))
 
     def tickets_by_status(self, status: str, limit: int = 50) -> list[dict[str, Any]]:

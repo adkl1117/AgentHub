@@ -54,7 +54,7 @@ def test_mcp_over_http(hub, tmp_path):
         st = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state").read())
         assert len(st["calls"]) == 1 and st["calls"][0]["status"] == "done"
         assert "output" not in st["calls"][0]
-        html = urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
+        html = urllib.request.urlopen(f"http://127.0.0.1:{port}/console").read().decode()
         assert "AgentHub 控制台" in html
     finally:
         server.should_exit = True

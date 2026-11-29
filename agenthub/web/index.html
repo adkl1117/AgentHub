@@ -6,13 +6,13 @@
 <title>AgentHub 控制台</title>
 <style>
   :root {
-    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a64; --line: #e4e2da;
+    --bg: #f3f7fd; --panel: #ffffff; --ink: #0e2340; --muted: #5b6b82; --line: #dde6f3;
     /* 平台色：dataviz 参考分类色 1-4 号，已过色盲/对比度校验 */
     --deepseek: #257de0; --claude: #f47230; --codex: #00b894; --antigravity: #f2a600;
     --ok: #2f8f5b; --warn: #c98a1b; --bad: #c0392b;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #161614; --panel: #1f1f1c; --ink: #ecebe6; --muted: #9a998f; --line: #33332e;
+    :root { --bg: #0b1220; --panel: #121b2c; --ink: #e6eefa; --muted: #93a3bb; --line: #22304a;
             --deepseek: #338ced; --claude: #e76624; --codex: #00a888; --antigravity: #d28e05; }
   }
   * { box-sizing: border-box; }
@@ -182,28 +182,33 @@
   .projs td .btn2 + .btn2 { margin-left: 6px; }
   .btn2.arm { border-color: var(--bad); color: var(--bad); }
   .opmsg { font-size: 12px; margin-top: 6px; white-space: pre-wrap; }
+  body.embed header { display: none; }
+  body.embed .stats, body.embed .limits { padding-top: 14px; }
+  body.embed [data-view].off { display: none !important; }
+  body.embed main { padding-top: 14px; }
+  body.embed section[data-view="agents"]:not(.wide) { min-height: 300px; }
 </style>
 </head>
 <body>
 <header>
   <h1>AgentHub 控制台</h1>
   <span id="live" class="live">实时</span>
-  <a href="/flow" style="margin-left:auto;font-size:13px;color:var(--deepseek)">工作串视图 →</a>
+  <a href="/" style="margin-left:auto;font-size:13px;color:var(--deepseek)">打开带侧边栏的界面 →</a>
 </header>
-<div class="stats" id="stats"></div>
-<div class="limits" id="limits"></div>
+<div class="stats" id="stats" data-view="agents"></div>
+<div class="limits" id="limits" data-view="agents"></div>
 <main>
-  <section class="wide" id="decide-sec">
+  <section class="wide" id="decide-sec" data-view="decide">
     <div class="decide-head"><h2 style="margin:0">待你决定 <span class="mono">（你的决定会记进工单，然后送回队列继续）</span></h2>
       <span class="sp"></span><button class="btn2" id="notify">开启桌面提醒</button></div>
     <div id="cards" class="cards" style="margin-top:10px"></div>
     <div class="minis" id="minis"></div>
   </section>
-  <section class="wide">
+  <section class="wide" data-view="release">
     <h2>发布与推送 <span class="mono">（全部在本地；「推送到云端」要连点两次才执行）</span></h2>
     <div id="projs"></div><div class="opmsg" id="opmsg"></div>
   </section>
-  <section class="wide">
+  <section class="wide" data-view="tickets">
     <h2>自动化工单 <span class="mono">（提交 → 去重 → 规则 → 排队 → 派单 → 回执；点一行看全过程）</span></h2>
     <div class="auto">
       <form class="ev" id="evform">
@@ -219,16 +224,16 @@
       <div><div id="tickets"></div><div id="tdetail"></div></div>
     </div>
   </section>
-  <section>
+  <section data-view="agents">
     <h2>指挥关系 <span class="mono">（外圈包含内圈 = 外圈在调用内圈）</span></h2>
     <div id="chain"></div>
   </section>
-  <section>
+  <section data-view="agents">
     <h2>沟通 <span class="mono">（▼ 上级下达 · ▲ 下级汇报；正文阅后即删，只显示职责和结果摘要）</span></h2>
     <div class="chips" id="chips"></div>
     <div id="chat" class="chat"></div>
   </section>
-  <section class="wide">
+  <section class="wide" data-view="agents">
     <h2>已完成的调用
       <span class="filter"><input id="q" placeholder="按职责/平台/agent 过滤"></span>
     </h2>
@@ -236,9 +241,17 @@
   </section>
 </main>
 <script>
+// 嵌在左侧边栏界面里时：只显示一个视图（?embed=1&view=decide|tickets|agents|release）
+(() => {
+  const q = new URLSearchParams(location.search);
+  if (!q.get("embed")) return;
+  document.body.classList.add("embed");
+  const v = q.get("view") || "decide";
+  document.querySelectorAll("[data-view]").forEach(el => el.classList.toggle("off", el.dataset.view !== v));
+})();
 const PNAME = { "claude": "Claude Code", "codex": "Codex", "codex-deepseek": "Codex · DeepSeek",
-                "antigravity": "Antigravity" };
-const PINIT = { "claude": "C", "codex": "X", "codex-deepseek": "D", "antigravity": "A" };
+                "antigravity": "Antigravity", "agenthub": "AgentHub" };
+const PINIT = { "claude": "C", "codex": "X", "codex-deepseek": "D", "antigravity": "A", "agenthub": "H" };
 const SNAME = { working: "工作中", waiting: "等待中", idle: "空闲", done: "已完成", failed: "失败",
                 running: "运行中", timeout: "超时", queued: "排队中", need_human: "待你决定", closed: "已关闭",
                 branch: "建分支", commit: "已提交", no_change: "无新改动", fail: "未通过", pass: "通过", changes: "要修改",

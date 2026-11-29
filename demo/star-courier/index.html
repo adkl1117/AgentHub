@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>星港快递 · Star Courier</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #050b18; display: grid; place-items: center; }
+  canvas { width: min(96vw, 160vh * 0.6); aspect-ratio: 960 / 600; border-radius: 12px; box-shadow: 0 0 0 1px #1b2d52, 0 12px 40px #0008; }
+  p { color: #7fa6d9; font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; margin: 8px 0 0; text-align: center; }
+</style>
+</head>
+<body>
+<div>
+  <canvas id="game" width="960" height="600"></canvas>
+  <p>方向键 / WASD 驾驶 · 空格开始 · 把包裹送到同色空间站</p>
+</div>
+<script src="js/art.js"></script>
+<script src="js/levels.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/engine.js"></script>
+<script>Game.start(document.getElementById("game"));</script>
+</body>
+</html>

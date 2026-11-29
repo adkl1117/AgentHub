@@ -68,18 +68,46 @@ class Automation:
         self.hub = hub
         self.store = hub.store
         self.s = hub.s
+        self._rules_path: Path | None = None
+        self._rules_mtime = 0.0
         if rules is None:
-            try:
-                rules = load_rules(self.s.rules_file)
-            except (OSError, ValueError):
-                rules = {}
+            self._rules_path = self.s.rules_file
+            rules = self._load_rules_file() or {}
         self.cfg = rules
+        self._merge_lock: asyncio.Lock | None = None
         self.running: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
         self._wake: asyncio.Event | None = None
         self.started = False
 
     # ------------------------------------------------------------ 配置
+    def _load_rules_file(self) -> dict | None:
+        try:
+            self._rules_path = self.s.rules_file      # 本机覆盖文件可能是后来才建的
+            self._rules_mtime = self._rules_path.stat().st_mtime
+            return load_rules(self._rules_path)
+        except (OSError, ValueError) as e:
+            print(f"[自动化] 读取规则失败：{e}")
+            return None
+
+    def maybe_reload(self) -> bool:
+        """rules.json 改了就重新读，不用重启服务。读失败时保留旧规则。"""
+        if self._rules_path is None:
+            return False
+        try:
+            path = self.s.rules_file
+            changed = path != self._rules_path or path.stat().st_mtime != self._rules_mtime
+        except OSError:
+            return False
+        if not changed:
+            return False
+        new = self._load_rules_file()
+        if new is None:
+            return False
+        self.cfg = new
+        print(f"[自动化] 已重新加载规则：{self._rules_path}")
+        return True
+
     @property
     def projects(self) -> dict[str, dict]:
         return {k: v for k, v in (self.cfg.get("projects") or {}).items() if not k.startswith("_")}
@@ -135,6 +163,9 @@ class Automation:
             return {"error": f"正文超过 {self.s.max_event_chars} 字，请精简或写进文件后给路径"}
         if project and project not in self.projects:
             return {"error": f"未知项目 {project}，可选 {sorted(self.projects)}"}
+        assignee = str(event.get("assignee") or "").strip()
+        if assignee and assignee not in self.hub.specs:
+            return {"error": f"未知处理人 {assignee}，可选 {sorted(self.hub.specs)}"}
 
         chain = 0
         if reporter_id:
@@ -168,7 +199,7 @@ class Automation:
             trace_id=trace, source=source, kind=kind, project=project, title=title,
             fingerprint=fp, rule_id=(rule or {}).get("id", ""), skill=(rule or {}).get("skill", ""),
             mode=(rule or {}).get("mode", "readonly"), status=status, stage=stage, reason=reason,
-            priority=prio, chain=chain, payload=body or None)
+            priority=prio, chain=chain, payload=body or None, assignee=assignee)
         self.store.add_step(trace, "event", status=status, agent_id=reporter_id or "",
                             summary=f"{source}/{kind}：{title}" + (f"（规则 {rule['id']}）" if rule else ""))
         if status == "need_human":
@@ -204,6 +235,7 @@ class Automation:
             self._wake.clear()  # type: ignore[union-attr]
 
     def pump_once(self) -> None:
+        self.maybe_reload()
         while len(self.running) < self.s.max_concurrent:
             t = self.store.next_queued(self.running)
             if not t:
@@ -436,6 +468,8 @@ class Automation:
         fixing = t["stage"] == "fix"
         if fixing and t["author_platform"] in self.hub.specs and t["author_platform"] != t["avoid_platform"]:
             platform = t["author_platform"]
+        elif not fixing and t["assignee"] in self.hub.specs and t["assignee"] != t["avoid_platform"]:
+            platform = t["assignee"]          # 事件里指定了由谁来写
         else:
             platform = self.pick_platform(self._rule(t["rule_id"]).get("code_tier", "code"),
                                           exclude=(t["avoid_platform"],))
@@ -543,9 +577,12 @@ class Automation:
         if not proj or not t["branch"]:
             return self._finish(t, "need_human", "找不到要合并的项目或分支")
         base = proj.get("base", "main")
+        if self._merge_lock is None:
+            self._merge_lock = asyncio.Lock()
         try:
-            commit = await asyncio.to_thread(gitops.merge, proj["path"], t["branch"], base,
-                                             _clip(f"合并 {t['branch']}：{t['title']}", 120))
+            async with self._merge_lock:      # 同一时间只合并一个分支，避免 git 锁冲突
+                commit = await asyncio.to_thread(gitops.merge, proj["path"], t["branch"], base,
+                                                 _clip(f"合并 {t['branch']}：{t['title']}", 120))
         except gitops.GitError as e:
             return self._finish(t, "need_human", _clip(f"合并失败：{e}", 400))
         self.store.update_ticket(t["trace_id"], merge_commit=commit)
@@ -698,6 +735,7 @@ class Automation:
             last_push = self.store.last_op(name, "push")
             pending = self.store.merged_since(name, last_rel["at"] if last_rel else 0)
             out.append({"name": name, "path": proj.get("path", ""), "base": proj.get("base", "main"),
+                        "play": f"/play/{name}/{proj['play']}" if proj.get("play") else "",
                         "exists": Path(proj.get("path", "")).is_dir() if proj.get("path") else False,
                         "last_release": last_rel and {"tag": last_rel["ref"], "at": last_rel["at"]},
                         "last_push": last_push and {"at": last_push["at"]},
@@ -728,6 +766,19 @@ class Automation:
             t["steps"] = steps.get(t["trace_id"], [])
             t["code_mode"] = t["mode"] in CODE_MODES
         return {"now": time.time(), "tickets": tickets}
+
+    def play_file(self, project: str, rel: str) -> Path | None:
+        """演示项目的静态文件（比如小游戏），只允许读项目目录里面的文件。"""
+        proj = self.projects.get(project)
+        if not proj or not proj.get("play"):
+            return None
+        root = Path(proj["path"]).resolve()
+        target = (root / rel).resolve()
+        if root != target and root not in target.parents:
+            return None
+        if any(part.startswith(".") for part in target.relative_to(root).parts):
+            return None
+        return target if target.is_file() else None
 
     def diff(self, trace_id: str) -> str | None:
         t = self.store.ticket(trace_id)

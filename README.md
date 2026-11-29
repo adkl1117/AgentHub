@@ -99,3 +99,17 @@ pytest -q
 ```
 
 测试用 `tests/fake_agent.py` 模拟子 agent，不需要真的装三个工具。
+
+## 界面
+
+打开 <http://127.0.0.1:8765/>：左边栏切换「待你决定」「工作串」「工单与提交」「agent 与沟通」「发布与推送」，配置了 `play` 的演示项目也会出现在左边栏里，点开就能玩。
+
+## 跨 agent 协作演示：星港快递
+
+`demo/star-courier` 是一个原创小游戏的骨架（能玩但很简陋），接口写在它的 `CONTRACT.md`。运行
+
+```powershell
+.venv\Scripts\python scripts\demo_collab.py
+```
+
+会把它复制成 `D:\AgentHub\demo\star-courier` 仓库，往本机规则里加上这个项目，然后提交 4 张工单：引擎给 Claude Code，美术和界面给 Codex，关卡给 Codex·DeepSeek。每张都在自己的分支里写，跑检查，换另一个 agent 审查，通过后自动合并。4 张都完成后，再交给 Claude 做整合打磨。过程在「工作串」里看，做完在左边栏「演示项目」里玩。没配 DeepSeek 时加 `--assign levels=codex`。
