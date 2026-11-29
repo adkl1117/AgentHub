@@ -158,6 +158,30 @@
   pre.diff .a { color: var(--ok); } pre.diff .d { color: var(--bad); } pre.diff .h { color: var(--muted); }
   .btn2 { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 99px; border: 1px solid var(--line);
           background: var(--bg); color: var(--ink); cursor: pointer; }
+
+  /* 待你决定 */
+  .decide-head { display: flex; align-items: center; gap: 10px; }
+  .decide-head .sp { flex: 1; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
+  .card { border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); border-left: 4px solid var(--warn);
+          border-radius: 10px; padding: 10px 12px; background: color-mix(in srgb, var(--warn) 5%, var(--panel)); }
+  .card h3 { margin: 0 0 2px; font-size: 14px; }
+  .card .ask { font-weight: 600; margin: 6px 0 4px; }
+  .card .bg { font-size: 13px; color: var(--muted); white-space: pre-wrap; max-height: 90px; overflow: auto; }
+  .card textarea { width: 100%; font: inherit; font-size: 13px; min-height: 40px; margin: 6px 0; padding: 4px 8px;
+                   border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); resize: vertical; }
+  .card .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .card .acts button { font: inherit; font-size: 12px; padding: 3px 12px; border-radius: 99px; cursor: pointer;
+                       border: 1px solid var(--ink); background: var(--panel); color: var(--ink); }
+  .card .acts button.primary { background: var(--ink); color: var(--panel); }
+  .card .err { color: var(--bad); font-size: 12px; min-height: 16px; }
+  .minis { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; }
+  .mini { border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px; background: var(--bg); color: var(--muted); max-width: 360px;
+          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mini b { color: var(--ok); font-weight: 600; } .mini.closed b { color: var(--muted); }
+  .projs td .btn2 + .btn2 { margin-left: 6px; }
+  .btn2.arm { border-color: var(--bad); color: var(--bad); }
+  .opmsg { font-size: 12px; margin-top: 6px; white-space: pre-wrap; }
 </style>
 </head>
 <body>
@@ -168,8 +192,18 @@
 <div class="stats" id="stats"></div>
 <div class="limits" id="limits"></div>
 <main>
+  <section class="wide" id="decide-sec">
+    <div class="decide-head"><h2 style="margin:0">待你决定 <span class="mono">（你的决定会记进工单，然后送回队列继续）</span></h2>
+      <span class="sp"></span><button class="btn2" id="notify">开启桌面提醒</button></div>
+    <div id="cards" class="cards" style="margin-top:10px"></div>
+    <div class="minis" id="minis"></div>
+  </section>
   <section class="wide">
-    <h2>自动化工单 <span class="mono">（提交 → 去重 → 规则 → 排队 → 派单；黄色「待你决定」需要你处理，合并请自己在本地做，平台不会推送）</span></h2>
+    <h2>发布与推送 <span class="mono">（全部在本地；「推送到云端」要连点两次才执行）</span></h2>
+    <div id="projs"></div><div class="opmsg" id="opmsg"></div>
+  </section>
+  <section class="wide">
+    <h2>自动化工单 <span class="mono">（提交 → 去重 → 规则 → 排队 → 派单 → 回执；点一行看全过程）</span></h2>
     <div class="auto">
       <form class="ev" id="evform">
         <label>类型<select name="kind">
@@ -207,11 +241,14 @@ const PINIT = { "claude": "C", "codex": "X", "codex-deepseek": "D", "antigravity
 const SNAME = { working: "工作中", waiting: "等待中", idle: "空闲", done: "已完成", failed: "失败",
                 running: "运行中", timeout: "超时", queued: "排队中", need_human: "待你决定", closed: "已关闭",
                 branch: "建分支", commit: "已提交", no_change: "无新改动", fail: "未通过", pass: "通过", changes: "要修改",
-                send_back: "退回", retry: "重派", dedup: "重复", skip: "跳过" };
-const STAGE = { triage: "核实", code: "改代码", fix: "退回修改", check: "完整检查", review: "审查", merge: "待合并" };
+                send_back: "退回", retry: "重派", dedup: "重复", skip: "跳过", merged: "已合并", reverted: "已撤销",
+                merge: "批准合并", fix: "退回修改", rereview: "换人重审", switch: "换人重试", code: "转为改代码",
+                close: "结案", revert: "撤销合并", auto: "自动合并", ok: "成功" };
+const STAGE = { triage: "核实", code: "改代码", fix: "退回修改", check: "完整检查", review: "审查", merge: "合并",
+                verify: "合并后复检", revert: "撤销合并" };
 const KIND = { issue: "意见", bug: "报错", change: "改代码", patrol: "巡检", alert: "告警" };
 const SRC = { manual: "手工", script: "脚本", agent: "agent 上报", schedule: "定时" };
-const STEPK = { event: "事件", run: "派单", commit: "提交", check: "检查", review: "审查", state: "状态" };
+const STEPK = { event: "事件", run: "派单", commit: "提交", check: "检查", review: "审查", state: "状态", decision: "你的决定" };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const t = ts => ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "";
 const hm = ts => ts ? new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "";
@@ -314,7 +351,51 @@ function renderLimits(s) {
     card("claude", "Claude Code 限额") + card("codex", "Codex 限额") + card("antigravity", "Antigravity 限额");
 }
 
-let openTrace = "", projKey = "";
+let openTrace = "", projKey = "", cardKey = "", seen = null;
+const notes = {};
+function renderDecisions(s) {
+  const D = s.decisions || [];
+  document.title = (D.length ? `(${D.length}) ` : "") + "AgentHub 控制台";
+  const ids = new Set(D.map(d => d.trace_id));
+  if (seen && "Notification" in window && Notification.permission === "granted")
+    D.filter(d => !seen.has(d.trace_id)).forEach(d => new Notification("AgentHub：待你决定", { body: `${d.title}\n${d.reason}` }));
+  seen = ids;
+  const key = D.map(d => d.trace_id + d.updated_at).join("|");
+  if (key !== cardKey) {
+    cardKey = key;
+    document.getElementById("cards").innerHTML = D.length ? D.map(d => `<div class="card" data-t="${esc(d.trace_id)}">
+      <h3>${esc(d.title)}</h3>
+      <div class="q">${esc(SRC[d.source] || d.source)} · ${esc(KIND[d.kind] || d.kind)}${d.project ? " · " + esc(d.project) : ""} · ${esc(STAGE[d.stage] || d.stage)}
+        · <span class="mono">${esc(d.trace_id)}</span>${d.branch ? ` · <span class="mono">${esc(d.branch)}</span>` : ""}</div>
+      <div class="ask">${esc(d.reason)}</div>
+      ${d.summary ? `<div class="bg">${esc(d.summary)}</div>` : ""}
+      <div class="q">派单 ${d.runs} 次 · 退回 ${d.fix_rounds} 轮 · ${d.tokens ? fmtTok(d.tokens) + " token" : "未计 token"} · <a href="#" data-open="${esc(d.trace_id)}">看全过程</a></div>
+      <textarea placeholder="意见（「退回修改」必填，其他可选）" data-note="${esc(d.trace_id)}">${esc(notes[d.trace_id] || "")}</textarea>
+      <div class="acts">${d.options.map((o, i) => `<button class="${i === 0 ? "primary" : ""}" data-act="${esc(o.action)}" title="${esc(o.hint)}">${esc(o.label)}</button>`).join("")}</div>
+      <div class="err"></div></div>`).join("") : `<div class="empty">现在没有需要你决定的事。</div>`;
+  }
+  const fin = (s.tickets || []).filter(t => t.status === "done" || t.status === "closed").slice(0, 6);
+  document.getElementById("minis").innerHTML = fin.length ? `<span class="q">最近结案：</span>` + fin.map(t =>
+    `<span class="mini ${t.status}" title="${esc(t.reason || t.summary)}"><b>${t.status === "done" ? "✓" : "○"}</b> ${esc(t.title)}${t.reason ? " · " + esc(t.reason) : ""}</span>`).join("") : "";
+}
+const armed = {};
+function renderProjects(s) {
+  const P = s.project_state || [];
+  const el = document.getElementById("projs");
+  if (el.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  el.innerHTML = P.length ? `<table class="projs"><tr><th>项目</th><th>本地路径</th><th>分支</th><th>上次发布</th><th>待发布</th><th>上次推送</th><th></th></tr>
+    ${P.map(p => `<tr><td><b>${esc(p.name)}</b></td><td class="mono">${esc(p.path)}${p.exists ? "" : ` <span class="tag st-failed">不存在</span>`}</td>
+      <td class="mono">${esc(p.base)}</td><td>${p.last_release ? `<span class="mono">${esc(p.last_release.tag)}</span> · ${t(p.last_release.at)}` : "—"}</td>
+      <td>${p.unreleased ? `<b>${p.unreleased}</b> 张已合并工单` : "—"}</td><td>${p.last_push ? t(p.last_push.at) : "—"}</td>
+      <td style="white-space:nowrap"><button class="btn2" data-rel="${esc(p.name)}">发布新版本</button><button class="btn2 ${armed[p.name] ? "arm" : ""}" data-push="${esc(p.name)}">${armed[p.name] ? "再点一次确认推送" : "推送到云端"}</button></td></tr>`).join("")}</table>
+    ${(s.ops || []).length ? `<ul class="steps">${s.ops.slice(0, 6).map(o => `<li><span class="mono">${hm(o.at)}</span><span class="k">${o.kind === "push" ? "推送" : "发布"}</span>
+      <span>${tag(o.status)} <b>${esc(o.project)}</b> <span class="mono">${esc(o.ref)}</span> ${esc((o.summary || "").split("\n").slice(0, 3).join(" "))}</span></li>`).join("")}</ul>` : ""}`
+    : `<div class="empty">rules.json 里还没有配置项目。</div>`;
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-AgentHub": "1" }, body: JSON.stringify(body || {}) });
+  return r.json();
+}
 function renderTickets(s) {
   const key = (s.projects || []).join(",");
   if (key !== projKey) { projKey = key;
@@ -342,10 +423,10 @@ async function loadDetail() {
   const keepDiff = el.querySelector("pre.diff");
   el.innerHTML = `<div class="detail"><b>${esc(d.title)}</b> <span class="mono">${esc(d.trace_id)}</span>
     ${d.branch ? `<div class="q">分支 <span class="mono">${esc(d.branch)}</span> · ${esc(d.diff_stat || "")}
-      · 本地合并：<span class="mono">git merge --no-ff ${esc(d.branch)}</span></div>` : ""}
+</div>` : ""}
     <ul class="steps">${d.steps.map(x => `<li><span class="mono">${hm(x.at)}</span><span class="k">${esc(STEPK[x.kind] || x.kind)}</span>
       <span>${x.stage ? `<span class="q">${esc(STAGE[x.stage] || x.stage)}</span> ` : ""}${x.status ? tag(x.status) + " " : ""}${x.platform ? `<b>${esc(pname(x.platform))}</b> ` : ""}${esc(x.summary)}${x.ref && x.kind === "check" ? ` <span class="q mono">${esc(x.ref)}</span>` : ""}</span></li>`).join("")}</ul>
-    ${d.branch ? `<button class="btn2" id="showdiff">查看改动</button>` : ""}</div>`;
+    ${d.branch && d.diff_stat ? `<button class="btn2" id="showdiff">查看改动</button>` : ""}</div>`;
   if (keepDiff) el.querySelector(".detail").appendChild(keepDiff);
 }
 async function showDiff() {
@@ -359,6 +440,8 @@ async function showDiff() {
 
 function render(s) {
   renderLimits(s);
+  renderDecisions(s);
+  renderProjects(s);
   renderTickets(s);
   const A = Object.fromEntries(s.agents.map(a => [a.id, a]));
   renderChain(s, A);
@@ -430,6 +513,40 @@ document.getElementById("evform").addEventListener("submit", async e => {
     msg.textContent = d.deduped ? `和已有工单重复，已计数（第 ${d.dup_count} 次）` : `已提交：${d.trace_id}`;
     openTrace = d.trace_id; e.target.reset(); tick();
   } catch (err) { msg.style.color = "var(--bad)"; msg.textContent = "提交失败：" + err; }
+});
+const cardsEl = document.getElementById("cards");
+cardsEl.addEventListener("input", e => { if (e.target.dataset.note) notes[e.target.dataset.note] = e.target.value; });
+cardsEl.addEventListener("click", async e => {
+  const op = e.target.closest("[data-open]");
+  if (op) { e.preventDefault(); openTrace = op.dataset.open; last && renderTickets(last); loadDetail();
+            document.getElementById("tickets").scrollIntoView({ behavior: "smooth" }); return; }
+  const b = e.target.closest("button[data-act]"); if (!b) return;
+  const card = b.closest(".card"), tid = card.dataset.t;
+  b.disabled = true;
+  const d = await post(`/api/tickets/${encodeURIComponent(tid)}/decision`, { action: b.dataset.act, note: notes[tid] || "" });
+  if (d.error) { card.querySelector(".err").textContent = d.error; b.disabled = false; return; }
+  delete notes[tid]; cardKey = ""; tick();
+});
+document.getElementById("notify").addEventListener("click", async e => {
+  if (!("Notification" in window)) { e.target.textContent = "浏览器不支持提醒"; return; }
+  const p = await Notification.requestPermission();
+  e.target.textContent = p === "granted" ? "桌面提醒已开启" : "提醒被浏览器拒绝了";
+});
+document.getElementById("projs").addEventListener("click", async e => {
+  const msg = document.getElementById("opmsg");
+  const rel = e.target.closest("[data-rel]"), psh = e.target.closest("[data-push]");
+  if (rel) {
+    msg.style.color = ""; msg.textContent = "发布中…";
+    const d = await post(`/api/projects/${encodeURIComponent(rel.dataset.rel)}/release`, {});
+    msg.style.color = d.error ? "var(--bad)" : "var(--ok)"; msg.textContent = d.error || `已打 tag ${d.tag}\n${d.notes}`; tick();
+  } else if (psh) {
+    const name = psh.dataset.push;
+    if (!armed[name]) { armed[name] = setTimeout(() => { delete armed[name]; last && renderProjects(last); }, 5000); last && renderProjects(last); return; }
+    clearTimeout(armed[name]); delete armed[name];
+    msg.style.color = ""; msg.textContent = "推送中…";
+    const d = await post(`/api/projects/${encodeURIComponent(name)}/push`, {});
+    msg.style.color = d.error ? "var(--bad)" : "var(--ok)"; msg.textContent = d.error || `已推送：${d.output || "完成"}`; tick();
+  }
 });
 tick(); setInterval(tick, 2000);
 </script>

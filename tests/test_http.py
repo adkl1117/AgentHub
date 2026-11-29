@@ -125,3 +125,37 @@ def test_events_api_and_auto_dispatch(hub):
     finally:
         server.should_exit = True
         th.join(5)
+
+
+def test_decision_api_requires_header(hub):
+    import urllib.error
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(build_app(hub), host="127.0.0.1", port=port, log_level="error"))
+    th = threading.Thread(target=server.run, daemon=True); th.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+
+    def post(path, body, headers):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", **headers}, method="POST")
+        try:
+            return 200, json.loads(urllib.request.urlopen(req).read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    try:
+        r = hub.auto.ingest({"kind": "weird", "title": "没有规则"}, "manual")
+        tid = r["trace_id"]
+        assert post(f"/api/tickets/{tid}/decision", {"action": "close"}, {})[0] == 403
+        assert post(f"/api/projects/demo/push", {}, {})[0] == 403
+        code, d = post(f"/api/tickets/{tid}/decision", {"action": "merge"}, {"X-AgentHub": "1"})
+        assert code == 400
+        st = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state").read())
+        assert [o["action"] for o in st["decisions"][0]["options"]] == ["close"]
+        code, d = post(f"/api/tickets/{tid}/decision", {"action": "close", "note": "不用管"}, {"X-AgentHub": "1"})
+        assert code == 200 and hub.store.ticket(tid)["status"] == "closed"
+    finally:
+        server.should_exit = True
+        th.join(5)

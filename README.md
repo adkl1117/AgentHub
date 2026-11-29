@@ -76,7 +76,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 
 ## 自动化工单
 
-控制台顶部可以提交意见、报错或改代码请求，AgentHub 会按 `config/rules.json` 去重、排队、派给合适的 agent，需要改代码时在独立的 git worktree 里改、跑检查、换另一个 agent 审查，最后停在「待你决定是否合并」。合并和推送都由你在本地做。详见 [docs/automation.md](docs/automation.md)。
+控制台顶部可以提交意见、报错或改代码请求，AgentHub 会按 `config/rules.json` 去重、排队、派给合适的 agent，需要改代码时在独立的 git worktree 里改、跑检查、换另一个 agent 审查，最后停在控制台的「待你决定」。你点「批准合并」后合进本地主分支并复检，之后可以一键打 tag 发布，连点两次「推送到云端」才会推到 GitHub。详见 [docs/automation.md](docs/automation.md)。
 
 ## 安全默认值
 

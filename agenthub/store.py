@@ -100,6 +100,15 @@ CREATE TABLE IF NOT EXISTS trace_steps (
     summary TEXT NOT NULL DEFAULT '',
     ref TEXT NOT NULL DEFAULT ''     -- 日志路径、分支名等
 );
+CREATE TABLE IF NOT EXISTS ops (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL,              -- release | push
+    at REAL NOT NULL,
+    status TEXT NOT NULL,            -- ok | failed
+    ref TEXT NOT NULL DEFAULT '',    -- tag 名或提交
+    summary TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS schedule_runs (
     id TEXT PRIMARY KEY,
     last_at REAL NOT NULL
@@ -113,6 +122,15 @@ CREATE INDEX IF NOT EXISTS idx_comms_at ON comms(at);
 """
 
 ACTIVE = ("working", "waiting", "idle")
+
+# 第 3、4 期给 tickets 加的列（老数据库自动补上）
+TICKET_MIGRATIONS = {
+    "merge_commit": "TEXT NOT NULL DEFAULT ''",   # 合并进主分支后的提交
+    "bonus_runs": "INTEGER NOT NULL DEFAULT 0",   # 你点「重试」时额外放宽的派单次数
+    "bonus_tokens": "INTEGER NOT NULL DEFAULT 0", # 你点「重试」时额外放宽的 token 预算
+    "avoid_platform": "TEXT NOT NULL DEFAULT ''", # 你要求换人时避开的平台
+    "last_platform": "TEXT NOT NULL DEFAULT ''",  # 最近一次派单用的平台
+}
 
 
 def new_id(prefix: str) -> str:
@@ -137,6 +155,10 @@ class Store:
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(agents)")}
             if "outcome" not in cols:
                 self._db.execute("ALTER TABLE agents ADD COLUMN outcome TEXT")
+            cols = {r[1] for r in self._db.execute("PRAGMA table_info(tickets)")}
+            for col, ddl in TICKET_MIGRATIONS.items():
+                if col not in cols:
+                    self._db.execute(f"ALTER TABLE tickets ADD COLUMN {col} {ddl}")
             self._db.execute("PRAGMA journal_mode=WAL")
 
     # ---- 内部工具 ----
@@ -290,6 +312,7 @@ class Store:
         "status", "stage", "reason", "priority", "dup_count", "attempts", "fix_rounds", "runs",
         "tokens", "author_platform", "branch", "worktree", "base", "payload", "feedback",
         "summary", "ended_at", "rule_id", "skill", "mode",
+        *TICKET_MIGRATIONS,
     }
 
     def create_ticket(self, **f: Any) -> dict[str, Any]:
@@ -331,8 +354,12 @@ class Store:
         return self._all("""SELECT trace_id, source, kind, project, title, rule_id, skill, mode,
                                    status, stage, reason, priority, dup_count, attempts, fix_rounds,
                                    runs, tokens, author_platform, branch, summary, created_at,
-                                   updated_at, ended_at
+                                   updated_at, ended_at, merge_commit, last_platform
                             FROM tickets ORDER BY created_at DESC LIMIT ?""", (limit,))
+
+    def tickets_by_status(self, status: str, limit: int = 50) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM tickets WHERE status=? ORDER BY updated_at DESC LIMIT ?",
+                         (status, limit))
 
     def ticket_by_agent(self, agent_id: str) -> dict[str, Any] | None:
         """agent 是哪张工单派出来的。"""
@@ -356,3 +383,20 @@ class Store:
     def schedule_mark(self, sid: str, at: float) -> None:
         self._x("""INSERT INTO schedule_runs(id, last_at) VALUES(?,?)
                    ON CONFLICT(id) DO UPDATE SET last_at=excluded.last_at""", (sid, at))
+
+    def merged_since(self, project: str, since: float) -> list[dict[str, Any]]:
+        return self._all("""SELECT trace_id, title, merge_commit, ended_at FROM tickets
+                            WHERE project=? AND merge_commit!='' AND status='done' AND ended_at>?
+                            ORDER BY ended_at""", (project, since))
+
+    # ---- 发布 / 推送记录 ----
+    def add_op(self, project: str, kind: str, status: str, ref: str = "", summary: str = "") -> None:
+        self._x("INSERT INTO ops(project, kind, at, status, ref, summary) VALUES(?,?,?,?,?,?)",
+                (project, kind, time.time(), status, ref, summary))
+
+    def ops(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM ops ORDER BY id DESC LIMIT ?", (limit,))
+
+    def last_op(self, project: str, kind: str) -> dict[str, Any] | None:
+        return self._one("""SELECT * FROM ops WHERE project=? AND kind=? AND status='ok'
+                            ORDER BY id DESC LIMIT 1""", (project, kind))

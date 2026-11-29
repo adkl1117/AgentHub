@@ -1,9 +1,10 @@
-"""本地 git 操作：给改代码的工单建 worktree、提交、看改动、跑检查。
+"""本地 git 操作：给改代码的工单建 worktree、提交、看改动、跑检查、合并、发布。
 
-全部在本机完成，不 push，不碰远端。
+全部在本机完成。只有 push() 会碰远端，而它只在你在控制台点「推送到云端」时才会被调用。
 """
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -87,3 +88,87 @@ def run_checks(cwd: str | Path, cmds: list[str], timeout_s: float,
     log_path.write_text(text, encoding="utf-8")
     tail = "\n".join(text.strip().splitlines()[-60:])
     return ok, tail
+
+
+# ---------------------------------------------------------------- 第 3、4 期：合并、复检、发布、推送
+def _ensure_on_clean_base(repo: str | Path, base: str) -> None:
+    cur = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    if cur != base:
+        raise GitError(f"仓库当前在 {cur} 分支，请先切回 {base} 再合并")
+    if _git(repo, "status", "--porcelain", "--untracked-files=no").strip():
+        raise GitError("仓库里有没提交的改动，请先提交或暂存（git stash）再合并")
+
+
+def merge(repo: str | Path, branch: str, base: str, message: str) -> str:
+    """把工单分支 --no-ff 合进本地 base 分支，返回合并提交。有冲突就放弃合并并报错。"""
+    _ensure_on_clean_base(repo, base)
+    p = subprocess.run(["git", "-c", "user.name=AgentHub", "-c", "user.email=agenthub@localhost",
+                        "merge", "--no-ff", "-m", message, branch], cwd=str(repo),
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        _git(repo, "merge", "--abort", check=False)
+        raise GitError("合并冲突，已放弃这次合并：" + (p.stdout + p.stderr).strip()[-500:])
+    return _git(repo, "rev-parse", "HEAD").strip()
+
+
+def revert_merge(repo: str | Path, merge_commit: str, base: str) -> str:
+    """撤销一次合并（git revert -m 1），返回新的提交。"""
+    _ensure_on_clean_base(repo, base)
+    _git(repo, "-c", "user.name=AgentHub", "-c", "user.email=agenthub@localhost",
+         "revert", "--no-edit", "-m", "1", merge_commit)
+    return _git(repo, "rev-parse", "HEAD").strip()
+
+
+def remove_worktree(repo: str | Path, path: str | Path) -> None:
+    _git(repo, "worktree", "remove", "--force", str(path), check=False)
+    _git(repo, "worktree", "prune", check=False)
+
+
+def delete_branch(repo: str | Path, branch: str) -> None:
+    _git(repo, "branch", "-d", branch, check=False)
+
+
+def verify_commit(repo: str | Path, commit: str, cmds: list[str], timeout_s: float,
+                  work_dir: Path, name: str, log_path: Path) -> tuple[bool, str]:
+    """在一个临时的 detached worktree 里对指定提交跑检查，跑完删掉，不碰你的工作目录。"""
+    path = work_dir / name
+    remove_worktree(repo, path)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    _git(repo, "worktree", "add", "-q", "--detach", str(path), commit)
+    try:
+        return run_checks(path, cmds, timeout_s, log_path)
+    finally:
+        remove_worktree(repo, path)
+
+
+_VER = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+
+
+def next_version(repo: str | Path) -> str:
+    tags = _git(repo, "tag", "--list", "v*").split()
+    vers = sorted(tuple(int(x) for x in m.groups()) for m in map(_VER.match, tags) if m)
+    if not vers:
+        return "v0.1.0"
+    a, b, c = vers[-1]
+    return f"v{a}.{b}.{c + 1}"
+
+
+def tag_release(repo: str | Path, tag: str, ref: str, notes: str) -> str:
+    if not re.match(r"^\w[\w.\-/]*$", tag):
+        raise GitError(f"tag 名不合法：{tag}")
+    _git(repo, "-c", "user.name=AgentHub", "-c", "user.email=agenthub@localhost",
+         "tag", "-a", tag, "-m", notes, ref)
+    return _git(repo, "rev-parse", f"{tag}^{{commit}}").strip()
+
+
+def push(repo: str | Path, base: str, timeout_s: float = 180) -> str:
+    """把本地 base 分支和 tag 推到 origin。只在你点「推送到云端」时调用。"""
+    try:
+        p = subprocess.run(["git", "push", "origin", base, "--follow-tags"], cwd=str(repo),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout_s)
+    except subprocess.TimeoutExpired as e:
+        raise GitError(f"推送超时（{int(timeout_s)} 秒）") from e
+    if p.returncode != 0:
+        raise GitError((p.stderr or p.stdout).strip()[-800:] or "推送失败")
+    return (p.stderr or p.stdout).strip()[-500:]

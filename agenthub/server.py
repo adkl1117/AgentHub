@@ -248,7 +248,14 @@ class Hub:
             "quota": self.quota.get(),
             "limits": self.limits.get(),
             "tickets": self.store.tickets(100),
+            "decisions": [{**{k: t[k] for k in ("trace_id", "title", "kind", "source", "project",
+                                                 "stage", "reason", "summary", "branch", "fix_rounds",
+                                                 "runs", "tokens", "updated_at")},
+                           "options": self.auto.options(t)}
+                          for t in self.store.tickets_by_status("need_human")],
             "projects": sorted(self.auto.projects),
+            "project_state": self.auto.projects_state(),
+            "ops": self.store.ops(20),
         }
 
 
@@ -336,6 +343,41 @@ def build_server(hub: Hub) -> MCPServer:
     async def ticket_detail(request: Request) -> Response:
         d = hub.auto.detail(request.path_params["trace_id"])
         return JSONResponse(d) if d else JSONResponse({"error": "not found"}, status_code=404)
+
+    async def _json_body(request: Request) -> dict | None:
+        if not _local(request) or request.headers.get("x-agenthub") != "1":
+            return None
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        return body if isinstance(body, dict) else {}
+
+    def _reply(r: dict) -> Response:
+        return JSONResponse(r, status_code=400 if "error" in r else 200)
+
+    @mcp.custom_route("/api/tickets/{trace_id}/decision", methods=["POST"], include_in_schema=False)
+    async def ticket_decision(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(hub.auto.decide(request.path_params["trace_id"], str(body.get("action") or ""),
+                                      str(body.get("note") or "")))
+
+    @mcp.custom_route("/api/projects/{name}/release", methods=["POST"], include_in_schema=False)
+    async def project_release(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(await asyncio.to_thread(hub.auto.release, request.path_params["name"],
+                                              str(body.get("tag") or ""), bool(body.get("allow_empty"))))
+
+    @mcp.custom_route("/api/projects/{name}/push", methods=["POST"], include_in_schema=False)
+    async def project_push(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(await asyncio.to_thread(hub.auto.push, request.path_params["name"]))
 
     @mcp.custom_route("/api/tickets/{trace_id}/diff", methods=["GET"], include_in_schema=False)
     async def ticket_diff(request: Request) -> Response:

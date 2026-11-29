@@ -3,7 +3,9 @@
 平台只做调度和记账，判断和干活都交给 agent：
 - 事件正文只暂存在工单里，用完即删；长期只留元数据和一句话结论（trace_steps）。
 - 每张工单有重派上限、退回修改上限、运行次数上限和 token 预算，超了就停下来转给人。
-- 只有规则写了 mode=pr 的工单才能改代码，而且只在独立的 git worktree 里改，不合并、不推送。
+- 只有规则写了 mode=pr / auto_merge 的工单才能改代码，而且只在独立的 git worktree 里改。
+- 需要人决定的单子停在「待你决定」；你的决定记一笔，再把单子送回队列（图里的橙线）。
+- 合并、复检、撤销都只动本地仓库；推送只在你点「推送到云端」时发生。
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ if TYPE_CHECKING:
     from .server import Hub
 
 TERMINAL = ("done", "need_human", "failed", "closed")
+CODE_MODES = ("pr", "auto_merge")
 HTTP_SOURCES = ("manual", "script")          # 能从 /api/events 进来的来源
 OUTCOMES = ("ok", "need_code", "need_human", "failed", "pass", "changes")
 DISPATCHER_ID = "auto-dispatcher"
@@ -97,10 +100,12 @@ class Automation:
                 return {**DEFAULTS, **r}
         return None
 
-    def pick_platform(self, tier: str, exclude: str = "") -> str | None:
+    def pick_platform(self, tier: str, exclude: tuple[str, ...] = ()) -> str | None:
         """按难度档位挑平台：按配置顺序，跳过没装的、要排除的、和 5 小时限额快用完的。"""
+        if isinstance(exclude, str):
+            exclude = (exclude,)
         cands = [p for p in (self.cfg.get("tiers") or {}).get(tier, [])
-                 if p in self.hub.specs and p != exclude]
+                 if p in self.hub.specs and p not in exclude]
         if not cands:
             return None
         try:
@@ -272,14 +277,22 @@ class Automation:
                 await self._check(t)
             elif stage == "review":
                 await self._review(t)
+            elif stage == "merge":
+                await self._merge(t)
+            elif stage == "verify":
+                await self._verify(t)
+            elif stage == "revert":
+                await self._revert(t)
             else:
                 self._finish(t, "need_human", f"未知阶段 {stage}")
         except Exception as e:
             self._finish(t, "need_human", _clip(f"AgentHub 内部错误：{type(e).__name__}: {e}", 300))
 
     def _finish(self, t: dict, status: str, reason: str = "", summary: str | None = None) -> None:
-        f: dict[str, Any] = {"status": status, "reason": reason, "ended_at": time.time(),
-                             "payload": None, "feedback": None}
+        f: dict[str, Any] = {"status": status, "reason": reason, "ended_at": time.time()}
+        if status != "need_human":
+            # 等你决定时先留着正文，方便你点「重试」；结案后就删
+            f.update(payload=None, feedback=None)
         if summary is not None:
             f["summary"] = _clip(summary, 500)
         self.store.update_ticket(t["trace_id"], **f)
@@ -287,7 +300,9 @@ class Automation:
                             summary=reason or (summary and _clip(summary, 200)) or "")
 
     def _next(self, t: dict, stage: str, **f: Any) -> None:
-        self.store.update_ticket(t["trace_id"], status="queued", stage=stage, attempts=0, **f)
+        f.setdefault("reason", "")
+        self.store.update_ticket(t["trace_id"], status="queued", stage=stage, attempts=0,
+                                 ended_at=None, **f)
 
     def _retry(self, t: dict, why: str) -> None:
         rule = self._rule(t["rule_id"])
@@ -319,11 +334,12 @@ class Automation:
                         write: bool = False) -> dict[str, Any] | None:
         """派一个 agent 并等它结束。超出预算时直接转人工并返回 None。"""
         rule = self._rule(t["rule_id"])
-        if t["runs"] >= rule["max_runs"]:
+        if t["runs"] >= rule["max_runs"] + t["bonus_runs"]:
             self._finish(t, "need_human", f"已经派了 {t['runs']} 次 agent，达到上限")
             return None
-        if rule["token_budget"] and t["tokens"] >= rule["token_budget"]:
-            self._finish(t, "need_human", f"已用 {t['tokens']} token，超出预算 {rule['token_budget']}")
+        budget = rule["token_budget"] + t["bonus_tokens"] if rule["token_budget"] else 0
+        if budget and t["tokens"] >= budget:
+            self._finish(t, "need_human", f"已用 {t['tokens']} token，超出预算 {budget}")
             return None
         self.store.register("agenthub", "自动化调度", role="main", agent_id=DISPATCHER_ID,
                             status="working")
@@ -342,7 +358,8 @@ class Automation:
         out = res.get("output") or ""
         outcome = agent.get("outcome") or parse_tag(out, "OUTCOME")
         res["summary"] = strip_tags(res.get("summary") or "")
-        self.store.update_ticket(t["trace_id"], runs=t["runs"] + 1, tokens=t["tokens"] + tokens)
+        self.store.update_ticket(t["trace_id"], runs=t["runs"] + 1, tokens=t["tokens"] + tokens,
+                                 last_platform=platform)
         t["runs"] += 1
         t["tokens"] += tokens
         self.store.add_step(t["trace_id"], "run", stage=t["stage"], status=res["status"],
@@ -364,11 +381,13 @@ class Automation:
 
     # ---- 阶段：读原文、核实、判断 ----
     async def _triage(self, t: dict) -> None:
-        platform = self.pick_platform(self._rule(t["rule_id"]).get("tier", "light"))
+        platform = self.pick_platform(self._rule(t["rule_id"]).get("tier", "light"),
+                                      exclude=(t["avoid_platform"],))
         if not platform:
             return self._finish(t, "need_human", "没有可用的平台（检查 rules.json 的 tiers 和 agents.json）")
         task = (self._header(t, "这一步只读，不要修改任何文件。")
                 + self._event_block(t)
+                + (f"\n你（用户）补充的意见：{t['feedback']}\n" if t["feedback"] else "")
                 + "\n读原文并在代码或资料里核实。结束时最后单独一行写 "
                   "`OUTCOME: ok | need_code | need_human | failed`，并在 hub_done 里传同样的 outcome：\n"
                   "- ok：已经处理完（例如答复、确认不是问题），summary 写结论；\n"
@@ -383,7 +402,7 @@ class Automation:
         oc = res["outcome"] or "ok"
         if oc == "need_code":
             proj = self.projects.get(t["project"])
-            if t["mode"] != "pr":
+            if t["mode"] not in CODE_MODES:
                 return self._finish(t, "need_human", f"需要改代码，但规则 {t['rule_id']} 只允许只读",
                                     res["summary"])
             if not proj:
@@ -396,7 +415,7 @@ class Automation:
     # ---- 阶段：改代码 / 退回修改 ----
     async def _code(self, t: dict) -> None:
         proj = self.projects.get(t["project"])
-        if not proj or t["mode"] != "pr":
+        if not proj or t["mode"] not in CODE_MODES:
             return self._finish(t, "need_human", "这张工单不允许改代码")
         if not t["worktree"]:
             path, branch, base = gitops.create_worktree(proj["path"], t["trace_id"],
@@ -406,10 +425,11 @@ class Automation:
             self.store.add_step(t["trace_id"], "commit", stage=t["stage"], status="branch",
                                 summary=f"新建分支 {branch}", ref=path)
         fixing = t["stage"] == "fix"
-        if fixing and t["author_platform"] in self.hub.specs:
+        if fixing and t["author_platform"] in self.hub.specs and t["author_platform"] != t["avoid_platform"]:
             platform = t["author_platform"]
         else:
-            platform = self.pick_platform(self._rule(t["rule_id"]).get("code_tier", "code"))
+            platform = self.pick_platform(self._rule(t["rule_id"]).get("code_tier", "code"),
+                                          exclude=(t["avoid_platform"],))
         if not platform:
             return self._finish(t, "need_human", "没有可用的写代码平台")
         if fixing:
@@ -436,8 +456,9 @@ class Automation:
         self.store.add_step(t["trace_id"], "commit", stage=t["stage"],
                             status="commit" if committed else "no_change", platform=platform,
                             summary=stat, ref=t["branch"])
-        f: dict[str, Any] = {"feedback": None, "payload": None, "summary": _clip(res["summary"], 500)}
-        if not fixing:
+        f: dict[str, Any] = {"feedback": None, "payload": None, "summary": _clip(res["summary"], 500),
+                             "avoid_platform": ""}
+        if not fixing or not t["author_platform"]:
             f["author_platform"] = platform
         self._next(t, "check", **f)
 
@@ -464,7 +485,7 @@ class Automation:
     # ---- 阶段：换人审查 ----
     async def _review(self, t: dict) -> None:
         platform = self.pick_platform(self._rule(t["rule_id"]).get("review_tier", "review"),
-                                      exclude=t["author_platform"])
+                                      exclude=(t["author_platform"], t["avoid_platform"]))
         if not platform:
             return self._finish(t, "need_human", f"没有和作者（{t['author_platform']}）不同的审查平台")
         diff = gitops.diff(t["worktree"], t["base"])
@@ -483,18 +504,197 @@ class Automation:
             return self._retry(t, res["summary"] or "审查没有给出 VERDICT")
         self.store.add_step(t["trace_id"], "review", stage="review", status=verdict, platform=platform,
                             agent_id=res["agent_id"], summary=_clip(res["summary"], 300))
+        self.store.update_ticket(t["trace_id"], avoid_platform="")
         if verdict == "changes":
             return self._send_back(t, f"审查（{platform}）提出的问题：\n{res['summary']}", "审查要求修改")
+        if t["mode"] == "auto_merge":
+            self.store.add_step(t["trace_id"], "decision", stage="review", status="auto",
+                                summary=f"规则 {t['rule_id']} 允许自动合并")
+            return self._next(t, "merge")
         self.store.update_ticket(t["trace_id"], stage="merge")
         t["stage"] = "merge"
         self._finish(t, "need_human", f"检查和审查都通过了，等你决定是否合并分支 {t['branch']}")
+
+    # ---- 阶段：合并 / 合并后复检 / 撤销（都只动本地仓库）----
+    def _cleanup(self, t: dict, delete_branch: bool) -> None:
+        proj = self.projects.get(t["project"])
+        if not proj or not t["worktree"]:
+            return
+        gitops.remove_worktree(proj["path"], t["worktree"])
+        if delete_branch and t["branch"]:
+            gitops.delete_branch(proj["path"], t["branch"])
+        self.store.update_ticket(t["trace_id"], worktree="")
+
+    async def _merge(self, t: dict) -> None:
+        proj = self.projects.get(t["project"])
+        if not proj or not t["branch"]:
+            return self._finish(t, "need_human", "找不到要合并的项目或分支")
+        base = proj.get("base", "main")
+        try:
+            commit = await asyncio.to_thread(gitops.merge, proj["path"], t["branch"], base,
+                                             _clip(f"合并 {t['branch']}：{t['title']}", 120))
+        except gitops.GitError as e:
+            return self._finish(t, "need_human", _clip(f"合并失败：{e}", 400))
+        self.store.update_ticket(t["trace_id"], merge_commit=commit)
+        self.store.add_step(t["trace_id"], "commit", stage="merge", status="merged",
+                            summary=f"已合并进本地 {base}：{commit[:10]}", ref=commit)
+        await asyncio.to_thread(self._cleanup, t, True)
+        self._next(t, "verify")
+
+    async def _verify(self, t: dict) -> None:
+        proj = self.projects.get(t["project"]) or {}
+        t = self.store.ticket(t["trace_id"]) or t
+        cmds = proj.get("checks") or []
+        short = t["merge_commit"][:10]
+        if not cmds:
+            self.store.add_step(t["trace_id"], "check", stage="verify", status="skip",
+                                summary="项目没有配置检查命令，跳过复检")
+            return self._finish(t, "done", f"已合并 {short}")
+        log = self.s.log_dir / t["trace_id"] / "verify.log"
+        rule = self._rule(t["rule_id"])
+        ok, tail = await asyncio.to_thread(
+            gitops.verify_commit, proj["path"], t["merge_commit"], cmds,
+            rule["check_timeout_min"] * 60, self.s.work_dir, f"verify-{t['trace_id']}", log)
+        self.store.add_step(t["trace_id"], "check", stage="verify", status="pass" if ok else "fail",
+                            summary="合并后复检通过" if ok else _clip(tail.splitlines()[-1] if tail else "复检失败", 200),
+                            ref=str(log))
+        if ok:
+            return self._finish(t, "done", f"已合并 {short}，复检通过")
+        self._finish(t, "need_human", f"合并 {short} 之后主分支复检没通过，要撤销这次合并吗？")
+
+    async def _revert(self, t: dict) -> None:
+        proj = self.projects.get(t["project"])
+        if not proj or not t["merge_commit"]:
+            return self._finish(t, "need_human", "没有可撤销的合并")
+        try:
+            commit = await asyncio.to_thread(gitops.revert_merge, proj["path"], t["merge_commit"],
+                                             proj.get("base", "main"))
+        except gitops.GitError as e:
+            return self._finish(t, "need_human", _clip(f"撤销失败：{e}", 400))
+        self.store.add_step(t["trace_id"], "commit", stage="revert", status="reverted",
+                            summary=f"已撤销合并 {t['merge_commit'][:10]}，新提交 {commit[:10]}", ref=commit)
+        self._finish(t, "closed", f"合并已撤销（{commit[:10]}）")
+
+    # ------------------------------------------------------------ 第 3 期：你的决定
+    def options(self, t: dict) -> list[dict[str, Any]]:
+        """这张单子现在可以怎么处理。只有「待你决定」的单子有选项。"""
+        if t["status"] != "need_human":
+            return []
+        o = lambda a, label, hint, note=False: {"action": a, "label": label, "hint": hint, "need_note": note}
+        stage, has_branch = t["stage"], bool(t.get("worktree") or t.get("branch"))
+        close = o("close", "结案", "不再处理，清理工作目录（分支保留）")
+        if stage == "merge":
+            return [o("merge", "批准合并", "合进本地主分支，再跑一遍检查"),
+                    o("fix", "退回修改", "把你的意见交给写代码的 agent", True),
+                    o("rereview", "换人重审", "换一个平台重新审查"), close]
+        if stage == "verify":
+            return [o("revert", "撤销合并", "git revert 这次合并，主分支回到合并前"),
+                    o("close", "保留合并并结案", "你自己处理复检失败的问题")]
+        opts = []
+        if t["rule_id"]:
+            opts.append(o("retry", "重试", "同一阶段再派一次，额外放宽次数和预算；可以附一句意见"))
+            opts.append(o("switch", "换个 agent 重试", "避开上次用的平台"))
+        if stage == "triage" and t["project"] in self.projects and t["mode"] not in CODE_MODES:
+            opts.append(o("code", "转为改代码", "授权这张单子改代码（只在独立分支里改）"))
+        if stage in ("code", "fix", "check", "review") and has_branch:
+            opts.append(o("fix", "退回修改", "把你的意见交给写代码的 agent", True))
+        return opts + [close]
+
+    def decide(self, trace_id: str, action: str, note: str = "") -> dict[str, Any]:
+        t = self.store.ticket(trace_id)
+        if not t:
+            return {"error": "找不到这张工单"}
+        allowed = {x["action"]: x for x in self.options(t)}
+        if action not in allowed:
+            return {"error": f"现在不能做「{action}」，可选：{', '.join(allowed) or '无'}"}
+        note = _clip(note, 2000)
+        if allowed[action]["need_note"] and not note:
+            return {"error": "请写一句意见"}
+        self.store.add_step(trace_id, "decision", stage=t["stage"], status=action,
+                            summary=_clip(f"你选择了「{allowed[action]['label']}」" + (f"：{note}" if note else ""), 300))
+        rule = self._rule(t["rule_id"])
+        if action == "merge":
+            self._next(t, "merge")
+        elif action == "fix":
+            self._next(t, "fix", fix_rounds=t["fix_rounds"] + 1,
+                       feedback=f"用户的修改意见：\n{note}")
+        elif action == "rereview":
+            self._next(t, "review", avoid_platform=t["last_platform"])
+        elif action in ("retry", "switch"):
+            f: dict[str, Any] = {"bonus_runs": t["bonus_runs"] + 4,
+                                 "bonus_tokens": t["bonus_tokens"] + (rule["token_budget"] or 0)}
+            if action == "switch":
+                f["avoid_platform"] = t["last_platform"]
+            if note:
+                f["feedback"] = f"用户的意见：{note}"
+            self._next(t, t["stage"], **f)
+        elif action == "code":
+            fb = "\n".join(x for x in (t["summary"], f"用户的意见：{note}" if note else "") if x)
+            self.store.update_ticket(trace_id, mode="pr")
+            self._next(t, "code", feedback=_clip(fb, 4000) or None)
+        elif action == "revert":
+            self._next(t, "revert")
+        elif action == "close":
+            self._cleanup(t, delete_branch=False)
+            self._finish(t, "closed", "你结案了" + (f"：{note}" if note else ""))
+        self.kick()
+        return {"ok": True, "trace_id": trace_id, "action": action}
+
+    # ------------------------------------------------------------ 第 4 期：发布、推送
+    def release(self, project: str, tag: str = "", allow_empty: bool = False) -> dict[str, Any]:
+        proj = self.projects.get(project)
+        if not proj or not Path(proj["path"]).is_dir():
+            return {"error": f"未知项目或路径不存在：{project}"}
+        last = self.store.last_op(project, "release")
+        items = self.store.merged_since(project, last["at"] if last else 0)
+        if not items and not allow_empty:
+            return {"error": "上次发布以来没有新合并的工单"}
+        try:
+            tag = tag.strip() or gitops.next_version(proj["path"])
+            notes = f"{tag}\n\n" + ("\n".join(f"- {i['title']}（{i['trace_id']}）" for i in items)
+                                     or "- 没有工单记录的改动")
+            commit = gitops.tag_release(proj["path"], tag, proj.get("base", "main"), notes)
+        except gitops.GitError as e:
+            self.store.add_op(project, "release", "failed", tag, _clip(str(e), 300))
+            return {"error": f"发布失败：{e}"}
+        self.store.add_op(project, "release", "ok", tag, _clip(notes, 2000))
+        return {"ok": True, "tag": tag, "commit": commit, "notes": notes}
+
+    def push(self, project: str) -> dict[str, Any]:
+        """把本地主分支和 tag 推到 origin。只由控制台上你点的按钮触发。"""
+        proj = self.projects.get(project)
+        if not proj or not Path(proj["path"]).is_dir():
+            return {"error": f"未知项目或路径不存在：{project}"}
+        base = proj.get("base", "main")
+        try:
+            out = gitops.push(proj["path"], base)
+        except gitops.GitError as e:
+            self.store.add_op(project, "push", "failed", base, _clip(str(e), 300))
+            return {"error": f"推送失败：{e}"}
+        self.store.add_op(project, "push", "ok", base, _clip(out, 300))
+        return {"ok": True, "output": out}
+
+    def projects_state(self) -> list[dict[str, Any]]:
+        out = []
+        for name, proj in self.projects.items():
+            last_rel = self.store.last_op(name, "release")
+            last_push = self.store.last_op(name, "push")
+            pending = self.store.merged_since(name, last_rel["at"] if last_rel else 0)
+            out.append({"name": name, "path": proj.get("path", ""), "base": proj.get("base", "main"),
+                        "exists": Path(proj.get("path", "")).is_dir() if proj.get("path") else False,
+                        "last_release": last_rel and {"tag": last_rel["ref"], "at": last_rel["at"]},
+                        "last_push": last_push and {"at": last_push["at"]},
+                        "unreleased": len(pending)})
+        return out
 
     # ------------------------------------------------------------ 前端用
     def detail(self, trace_id: str) -> dict[str, Any] | None:
         t = self.store.ticket(trace_id)
         if not t:
             return None
+        opts = self.options(t)
         t = {k: v for k, v in t.items() if k not in ("payload", "feedback", "fingerprint")}
+        t["options"] = opts
         t["steps"] = self.store.steps(trace_id)
         if t.get("worktree") and t.get("base") and Path(t["worktree"]).is_dir():
             try:
