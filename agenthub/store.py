@@ -130,6 +130,8 @@ TICKET_MIGRATIONS = {
     "bonus_tokens": "INTEGER NOT NULL DEFAULT 0", # 你点「重试」时额外放宽的 token 预算
     "avoid_platform": "TEXT NOT NULL DEFAULT ''", # 你要求换人时避开的平台
     "last_platform": "TEXT NOT NULL DEFAULT ''",  # 最近一次派单用的平台
+    "current_agent": "TEXT NOT NULL DEFAULT ''",  # 正在处理的人：「平台|agent_id」，没人在处理时为空
+    "current_since": "REAL",                      # 当前处理人从什么时候开始
 }
 
 
@@ -354,7 +356,8 @@ class Store:
         return self._all("""SELECT trace_id, source, kind, project, title, rule_id, skill, mode,
                                    status, stage, reason, priority, dup_count, attempts, fix_rounds,
                                    runs, tokens, author_platform, branch, summary, created_at,
-                                   updated_at, ended_at, merge_commit, last_platform
+                                   updated_at, ended_at, merge_commit, last_platform,
+                                   current_agent, current_since
                             FROM tickets ORDER BY created_at DESC LIMIT ?""", (limit,))
 
     def tickets_by_status(self, status: str, limit: int = 50) -> list[dict[str, Any]]:
@@ -400,3 +403,16 @@ class Store:
     def last_op(self, project: str, kind: str) -> dict[str, Any] | None:
         return self._one("""SELECT * FROM ops WHERE project=? AND kind=? AND status='ok'
                             ORDER BY id DESC LIMIT 1""", (project, kind))
+
+    def steps_for(self, trace_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """一次取多张工单的步骤（工作串视图用），摘要截短。"""
+        out: dict[str, list[dict[str, Any]]] = {t: [] for t in trace_ids}
+        if not trace_ids:
+            return out
+        rows = self._all(
+            f"""SELECT trace_id, at, kind, stage, status, platform, agent_id, substr(summary, 1, 160) AS summary
+                FROM trace_steps WHERE trace_id IN ({','.join('?' * len(trace_ids))}) ORDER BY id""",
+            tuple(trace_ids))
+        for r in rows:
+            out[r["trace_id"]].append(r)
+        return out

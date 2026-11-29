@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentHub 工作串</title>
+<style>
+  /* 蓝色调：数据视觉参考调色板的蓝色顺序色阶（100→700），状态色单独保留，并且一律配图标和文字 */
+  :root {
+    --page: #f3f7fd; --panel: #ffffff; --ink: #0e2340; --muted: #5b6b82; --line: #dde6f3; --axis: #c3d2e6;
+    --b100: #cce3fd; --b150: #b6d5f8; --b200: #9dc8f7; --b250: #84b9f3; --b300: #6aabf1; --b400: #338ced;
+    --b450: #257de0; --b500: #2370cd; --b550: #1b64be; --b600: #1757ac; --b700: #0e3d7e;
+    --accent: var(--b500); --done: var(--b500); --cur: var(--b600); --soft: #eaf2fd;
+    --warn: #fbb315; --crit: #dc3c3d; --good: #0aac23;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #0b1220; --panel: #121b2c; --ink: #e6eefa; --muted: #93a3bb; --line: #22304a; --axis: #33435f;
+            --accent: var(--b400); --done: var(--b450); --cur: var(--b300); --soft: #16253d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+  a { color: var(--accent); }
+  header { display: flex; align-items: center; gap: 14px; padding: 18px 28px 4px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header h1 span { color: var(--accent); }
+  .live { font-size: 12px; color: var(--muted); }
+  .live::before { content: "●"; color: var(--b450); margin-right: 6px; }
+  .live.off::before { color: var(--crit); }
+  header .sp { flex: 1; }
+  .wrap { padding: 12px 28px 32px; display: grid; gap: 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .panel h2 { margin: 0 0 10px; font-size: 14px; color: var(--muted); font-weight: 600; }
+  .mono { font-family: Consolas, monospace; font-size: 12px; }
+  .muted { color: var(--muted); }
+
+  /* 顶部：数字卡 + 两张小条形图 */
+  .top { display: grid; grid-template-columns: 1.1fr 1fr 1fr; gap: 16px; }
+  @media (max-width: 1100px) { .top { grid-template-columns: 1fr; } }
+  .tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .tile { border-radius: 12px; padding: 10px 14px; background: var(--soft); }
+  .tile b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .tile span { font-size: 12px; color: var(--muted); }
+  .bars { display: grid; gap: 6px; }
+  .bar { display: grid; grid-template-columns: 112px 1fr 40px; gap: 10px; align-items: center; font-size: 13px; cursor: default; }
+  .bar .track { height: 14px; position: relative; }
+  .bar .track::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: var(--axis); }
+  .bar .fill { height: 100%; background: var(--b450); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .bar b { font-variant-numeric: tabular-nums; text-align: right; }
+  .bar:hover .fill { background: var(--b600); }
+
+  /* 筛选 */
+  .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .chip { font: inherit; font-size: 12px; padding: 3px 12px; border-radius: 99px; border: 1px solid var(--line);
+          background: var(--panel); color: var(--ink); cursor: pointer; }
+  .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .chip i { font-style: normal; opacity: .75; margin-left: 4px; }
+  .filters input { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line);
+                   background: var(--panel); color: var(--ink); min-width: 220px; margin-left: auto; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .legend span { display: inline-flex; gap: 6px; align-items: center; }
+  .lg { width: 14px; height: 14px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 9px; color: #fff; font-weight: 700; }
+
+  /* 工作串：一行一条流水线 */
+  .flow { display: grid; grid-template-columns: 290px 1fr 210px; gap: 18px; align-items: center;
+          padding: 14px 6px; border-top: 1px solid var(--line); cursor: pointer; }
+  .flow:first-of-type { border-top: none; }
+  .flow:hover { background: color-mix(in srgb, var(--soft) 60%, transparent); }
+  @media (max-width: 1100px) { .flow { grid-template-columns: 1fr; } }
+  .info h3 { margin: 0; font-size: 14px; line-height: 1.4; }
+  .info .meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 0 8px; border-radius: 99px; font-weight: 600;
+           border: 1px solid currentColor; white-space: nowrap; }
+  .badge.running, .badge.queued { color: var(--accent); }
+  .badge.need_human { color: #8a5a00; background: color-mix(in srgb, var(--warn) 22%, transparent); border-color: var(--warn); }
+  .badge.failed { color: var(--crit); }
+  .badge.done { color: var(--b700); background: var(--b100); border-color: var(--b250); }
+  .badge.closed { color: var(--muted); }
+  @media (prefers-color-scheme: dark) {
+    .badge.need_human { color: var(--warn); }
+    .badge.done { color: var(--b150); background: color-mix(in srgb, var(--b600) 35%, transparent); border-color: var(--b550); }
+  }
+
+  .pipe { display: flex; align-items: flex-start; min-width: 0; overflow-x: auto; padding: 4px 2px 2px; }
+  .node { flex: 1 1 0; min-width: 92px; display: grid; justify-items: center; gap: 4px; position: relative; text-align: center; }
+  .node::before { content: ""; position: absolute; top: 13px; right: 50%; width: 100%; height: 3px; background: var(--line); z-index: 0; }
+  .node:first-child::before { display: none; }
+  .node.done::before, .node.cur::before, .node.warn::before, .node.bad::before { background: var(--done); }
+  .dot { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; position: relative; z-index: 1;
+         border: 2px solid var(--axis); background: var(--panel); color: var(--muted); font-size: 12px; font-weight: 700; }
+  .node.done .dot { background: var(--done); border-color: var(--done); color: #fff; }
+  .node.cur .dot { background: var(--panel); border: 3px solid var(--cur); color: var(--cur); box-shadow: 0 0 0 5px color-mix(in srgb, var(--cur) 18%, transparent); }
+  .node.cur.live .dot { animation: pulse 1.6s ease-out infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--cur) 45%, transparent); } 100% { box-shadow: 0 0 0 12px transparent; } }
+  .node.warn .dot { background: var(--warn); border-color: var(--warn); color: #0b0b0b; }
+  .node.bad .dot { background: var(--crit); border-color: var(--crit); color: #fff; }
+  .node.skip .dot { border-style: dashed; }
+  .node .nm { font-size: 12px; font-weight: 600; }
+  .node.todo .nm, .node.skip .nm { color: var(--muted); font-weight: 400; }
+  .who { display: flex; gap: 3px; flex-wrap: wrap; justify-content: center; }
+  .who .p { font-size: 11px; padding: 0 6px; border-radius: 99px; background: var(--soft); color: var(--ink); white-space: nowrap; border: 1px solid var(--line); }
+  .who .p b { color: var(--accent); font-weight: 700; margin-right: 2px; }
+  .loop { font-size: 11px; color: var(--accent); font-weight: 600; }
+  .loop::before { content: "↺ "; }
+
+  .side { display: grid; gap: 6px; font-size: 12px; }
+  .prog { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
+  .prog i { display: block; height: 100%; background: var(--b450); border-radius: 99px; }
+  .prog.warn i { background: var(--warn); } .prog.bad i { background: var(--crit); }
+  .side .row { display: flex; justify-content: space-between; gap: 8px; }
+  .side .now { font-size: 13px; }
+  .side .now b { color: var(--accent); }
+
+  /* 展开：时间轴 */
+  .detail { grid-column: 1 / -1; padding: 6px 4px 4px; cursor: default; }
+  .gantt { position: relative; }
+  .glane { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: center; height: 26px; font-size: 12px; }
+  .glane .lab { color: var(--muted); text-align: right; }
+  .gtrack { position: relative; height: 18px; border-left: 1px solid var(--axis); }
+  .gbar { position: absolute; top: 2px; height: 14px; border-radius: 4px; background: var(--b450); min-width: 6px; outline: 2px solid var(--panel); }
+  .gbar.chk { background: var(--b250); }
+  .gbar.dec { background: var(--b700); }
+  .gbar.fail { background: var(--crit); }
+  .gaxis { display: grid; grid-template-columns: 96px 1fr; gap: 10px; font-size: 11px; color: var(--muted); }
+  .gaxis div:last-child { display: flex; justify-content: space-between; border-top: 1px solid var(--axis); padding-top: 2px; }
+  .steps { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12px; columns: 2 420px; column-gap: 24px; }
+  .steps li { break-inside: avoid; padding: 2px 0; display: grid; grid-template-columns: 64px 1fr; gap: 8px; }
+  .empty { color: var(--muted); padding: 20px 0; text-align: center; }
+
+  #tip { position: fixed; pointer-events: none; z-index: 10; background: var(--ink); color: var(--panel); font-size: 12px;
+         padding: 6px 10px; border-radius: 8px; max-width: 320px; display: none; line-height: 1.45; white-space: pre-line; }
+  table.alt { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.alt th, table.alt td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AgentHub <span>工作串</span></h1>
+  <span id="live" class="live">实时</span>
+  <span class="sp"></span>
+  <a href="/" style="font-size:13px">← 回到控制台（待你决定、提交工单）</a>
+</header>
+<div class="wrap">
+  <div class="top">
+    <div class="panel"><h2>概况</h2><div class="tiles" id="tiles"></div></div>
+    <div class="panel"><h2>处理人工作量 <span class="muted mono">（派单次数，含已结案）</span></h2><div class="bars" id="who"></div></div>
+    <div class="panel"><h2>各阶段的工作串 <span class="muted mono">（未结案的工作串现在停在哪）</span></h2><div class="bars" id="stagebars"></div></div>
+  </div>
+  <div class="panel">
+    <div class="filters" id="filters"></div>
+    <div class="legend">
+      <span><span class="lg" style="background:var(--done)">✓</span>已完成</span>
+      <span><span class="lg" style="background:var(--panel);border:3px solid var(--cur)"></span>正在处理 / 排队中</span>
+      <span><span class="lg" style="background:var(--warn);color:#0b0b0b">!</span>待你决定</span>
+      <span><span class="lg" style="background:var(--crit)">×</span>失败</span>
+      <span><span class="lg" style="background:var(--panel);border:2px dashed var(--axis)"></span>跳过</span>
+      <span><span class="lg" style="background:var(--panel);border:2px solid var(--axis)"></span>还没到</span>
+      <span>↺ 退回修改的轮数　· 节点下方是这一步的处理人，×N 表示派了几次</span>
+    </div>
+  </div>
+  <div class="panel" id="flows"></div>
+  <div class="panel">
+    <details><summary>表格视图（同样的数据，便于复制和读屏）</summary><div id="table" style="margin-top:8px"></div></details>
+  </div>
+</div>
+<div id="tip"></div>
+<script>
+const PNAME = { "claude": "Claude Code", "codex": "Codex", "codex-deepseek": "Codex·DeepSeek", "antigravity": "Antigravity", "agenthub": "AgentHub" };
+const PINIT = { "claude": "C", "codex": "X", "codex-deepseek": "D", "antigravity": "A", "agenthub": "H" };
+const KIND = { issue: "意见", bug: "报错", change: "改代码", patrol: "巡检", alert: "告警" };
+const SRC = { manual: "手工", script: "脚本", agent: "agent 上报", schedule: "定时" };
+const STATUS = { queued: "排队中", running: "处理中", need_human: "待你决定", failed: "失败", done: "已完成", closed: "已关闭" };
+const STATUS_ICON = { need_human: "!", failed: "×", done: "✓" };
+// 流水线：只读工作串走短线，改代码的走全线
+const FULL = ["event", "triage", "code", "check", "review", "merge", "verify", "end"];
+const SHORT = ["event", "triage", "end"];
+const SNAME = { event: "事件", triage: "核实", code: "改代码", check: "完整检查", review: "审查", merge: "合并", verify: "合并后复检", end: "结案" };
+const stageOf = s => s === "fix" ? "code" : s === "revert" ? "verify" : s;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const hm = ts => ts ? new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "";
+const dt = ts => ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+const dur = s => { s = Math.max(0, Math.round(s)); return s < 60 ? s + " 秒" : s < 3600 ? Math.floor(s / 60) + " 分 " + (s % 60) + " 秒" : (s / 3600).toFixed(1) + " 小时"; };
+const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n || 0);
+const pname = p => PNAME[p] || p;
+let data = null, filter = "open", q = "";
+const open = new Set();
+
+/* 把一张工单的步骤整理成流水线节点 */
+function build(t) {
+  const isCode = t.code_mode || t.branch || t.steps.some(s => ["code", "fix"].includes(s.stage));
+  const order = isCode ? FULL : SHORT;
+  const seen = new Set(["event"]), who = {}, count = {}, span = {};
+  for (const s of t.steps) {
+    const st = stageOf(s.stage) || (s.kind === "event" ? "event" : "");
+    if (!st) continue;
+    seen.add(st);
+    (span[st] ||= [s.at, s.at])[1] = s.at;
+    const p = s.kind === "run" ? s.platform : (["check", "commit"].includes(s.kind) && ["check", "verify", "merge"].includes(st)) ? "agenthub" : "";
+    if (p && (s.kind === "run" || s.kind === "check" || s.status === "merged")) {
+      who[st] ||= {}; who[st][p] = (who[st][p] || 0) + 1; count[st] = (count[st] || 0) + 1;
+    }
+  }
+  if (t.current_agent) { const [p] = t.current_agent.split("|"); const st = stageOf(t.stage); who[st] ||= {}; who[st][p] ||= 0; }
+  const fin = ["done", "closed"].includes(t.status);
+  const cur = fin ? "end" : stageOf(t.stage);
+  const ci = Math.max(0, order.indexOf(cur));
+  const nodes = order.map((st, i) => {
+    let state = "todo";
+    if (fin) state = st === "end" ? (t.status === "done" ? "done" : "skip") : (seen.has(st) || i < ci ? (seen.has(st) ? "done" : "skip") : "skip");
+    else if (i < ci) state = seen.has(st) ? "done" : "skip";
+    else if (i === ci) state = t.status === "need_human" ? "warn" : t.status === "failed" ? "bad" : "cur";
+    if (fin && t.status === "closed" && st === "end") state = "skip";
+    return { st, state, who: who[st] || {}, n: count[st] || 0, span: span[st] };
+  });
+  const prog = fin ? 100 : Math.round(100 * ci / (order.length - 1));
+  return { nodes, prog, order };
+}
+
+function nodeHTML(t, n) {
+  const icon = n.state === "done" ? "✓" : n.state === "warn" ? "!" : n.state === "bad" ? "×" : "";
+  const live = n.state === "cur" && t.status === "running" ? "live" : "";
+  const people = Object.entries(n.who).map(([p, k]) => `<span class="p"><b>${esc(PINIT[p] || "?")}</b>${esc(pname(p))}${k > 1 ? " ×" + k : ""}</span>`).join("");
+  const loop = n.st === "code" && t.fix_rounds ? `<span class="loop">退回 ${t.fix_rounds} 轮</span>` : "";
+  const label = n.st === "end" && t.status === "closed" ? "已关闭" : SNAME[n.st];
+  const tipLines = [label, ...Object.entries(n.who).map(([p, k]) => `处理人：${pname(p)}${k ? `（${k} 次）` : "（处理中）"}`),
+    n.span ? `时间：${hm(n.span[0])}${n.span[1] > n.span[0] ? " – " + hm(n.span[1]) : ""}` : "",
+    n.state === "warn" ? "等你决定：" + (t.reason || "") : n.state === "bad" ? "失败：" + (t.reason || "") : ""].filter(Boolean);
+  return `<div class="node ${n.state} ${live}" data-tip="${esc(tipLines.join("\n"))}">
+    <div class="dot">${icon}</div><div class="nm">${esc(label)}</div>${people ? `<div class="who">${people}</div>` : ""}${loop}</div>`;
+}
+
+function sideHTML(t, b) {
+  const [p, aid] = (t.current_agent || "").split("|");
+  const nowWho = t.current_agent ? `<b>${esc(pname(p))}</b> 正在${esc(SNAME[stageOf(t.stage)] || t.stage)} · ${dur(data.now - (t.current_since || data.now))}`
+    : t.status === "queued" ? `排队等待${esc(SNAME[stageOf(t.stage)] || "")}` : t.status === "need_human" ? `<b>你</b>：${esc(t.reason)}`
+    : t.status === "failed" ? `失败：${esc(t.reason)}` : esc(t.reason || t.summary || STATUS[t.status]);
+  const cls = t.status === "need_human" ? "warn" : t.status === "failed" ? "bad" : "";
+  const end = t.ended_at || data.now;
+  return `<div class="side"><div class="row"><span>进度</span><b>${b.prog}%</b></div>
+    <div class="prog ${cls}" role="img" aria-label="进度 ${b.prog}%"><i style="width:${b.prog}%"></i></div>
+    <div class="now">${nowWho}</div>
+    <div class="row muted"><span>用时 ${dur(end - t.created_at)}</span><span>${t.tokens ? fmtTok(t.tokens) + " token" : "—"}</span></div></div>`;
+}
+
+function ganttHTML(t) {
+  const S = t.steps; if (!S.length) return "";
+  const t0 = t.created_at, t1 = Math.max(t.ended_at || data.now, ...S.map(s => s.at), t0 + 1);
+  const X = v => (100 * (v - t0) / (t1 - t0)).toFixed(2);
+  const lanes = {};
+  let prev = t0;
+  for (const s of S) {
+    const st = stageOf(s.stage) || "event";
+    if (["run", "check"].includes(s.kind) || s.kind === "decision" || (s.kind === "commit" && s.status === "merged")) {
+      const a = s.kind === "decision" ? s.at : prev;
+      const cls = s.kind === "check" ? (s.status === "fail" ? "fail" : "chk") : s.kind === "decision" ? "dec" : (s.status !== "done" && s.kind === "run") ? "fail" : "";
+      const who = s.kind === "run" ? pname(s.platform) : s.kind === "decision" ? "你" : "AgentHub";
+      const lane = s.kind === "decision" ? "你的决定" : SNAME[st] || st;
+      (lanes[lane] ||= []).push(`<div class="gbar ${cls}" style="left:${X(a)}%;width:max(6px, ${X(s.at) - X(a)}%)"
+        data-tip="${esc(`${lane} · ${who}\n${hm(a)} – ${hm(s.at)}（${dur(s.at - a)}）\n${s.summary || s.status}`)}"></div>`);
+    }
+    prev = s.at;
+  }
+  const rows = Object.entries(lanes).map(([k, bars]) => `<div class="glane"><div class="lab">${esc(k)}</div><div class="gtrack">${bars.join("")}</div></div>`).join("");
+  const steps = S.map(s => `<li><span class="mono muted">${hm(s.at)}</span><span>${s.platform ? `<b>${esc(pname(s.platform))}</b> ` : ""}${esc(s.summary || s.status)}</span></li>`).join("");
+  return `<div class="detail"><div class="gantt">${rows}<div class="gaxis"><div></div><div><span>${hm(t0)}</span><span>${hm(t1)}</span></div></div></div>
+    <div class="legend"><span><span class="lg" style="background:var(--b450);border-radius:3px"></span>agent 处理</span>
+      <span><span class="lg" style="background:var(--b250);border-radius:3px"></span>AgentHub 检查</span>
+      <span><span class="lg" style="background:var(--b700);border-radius:3px"></span>你的决定</span>
+      <span><span class="lg" style="background:var(--crit);border-radius:3px"></span>没通过 / 失败</span></div>
+    <ul class="steps">${steps}</ul></div>`;
+}
+
+function bars(el, rows, unit) {
+  const max = Math.max(1, ...rows.map(r => r[1]));
+  el.innerHTML = rows.length ? rows.map(([k, v, tip]) => `<div class="bar" data-tip="${esc(tip || `${k}：${v} ${unit}`)}"><span>${esc(k)}</span>
+    <div class="track"><div class="fill" style="width:${100 * v / max}%"></div></div><b>${v}</b></div>`).join("") : `<div class="muted">还没有数据</div>`;
+}
+
+const FILTERS = [["open", "未结案", t => !["done", "closed"].includes(t.status)], ["need_human", "待你决定", t => t.status === "need_human"],
+                 ["running", "处理中", t => ["running", "queued"].includes(t.status)], ["code", "改代码", t => t.code_mode],
+                 ["closed", "已结案", t => ["done", "closed", "failed"].includes(t.status)], ["all", "全部", () => true]];
+
+function render() {
+  const T = data.tickets;
+  const day0 = new Date(); day0.setHours(0, 0, 0, 0); const d0 = day0 / 1000;
+  const tiles = [[T.filter(t => ["running", "queued"].includes(t.status)).length, "处理中 / 排队"],
+    [T.filter(t => t.status === "need_human").length, "待你决定"],
+    [T.filter(t => t.status === "done" && t.ended_at >= d0).length, "今天完成"],
+    [fmtTok(T.filter(t => t.created_at >= d0).reduce((a, t) => a + (t.tokens || 0), 0)), "今天工作串花的 token"]];
+  document.getElementById("tiles").innerHTML = tiles.map(([v, l]) => `<div class="tile"><b>${v}</b><span>${l}</span></div>`).join("");
+  const runs = {};
+  T.forEach(t => t.steps.forEach(s => { if (s.kind === "run" && s.platform) runs[s.platform] = (runs[s.platform] || 0) + 1; }));
+  bars(document.getElementById("who"), Object.entries(runs).sort((a, b) => b[1] - a[1]).map(([p, n]) => [pname(p), n]), "次");
+  const openT = T.filter(t => !["done", "closed"].includes(t.status));
+  const byStage = {};
+  openT.forEach(t => { const k = SNAME[stageOf(t.stage)] || t.stage; byStage[k] = (byStage[k] || 0) + 1; });
+  bars(document.getElementById("stagebars"), FULL.filter(s => s !== "end" && s !== "event").map(s => SNAME[s]).filter(k => byStage[k]).map(k => [k, byStage[k]]), "条");
+
+  document.getElementById("filters").innerHTML = FILTERS.map(([k, l, f]) => `<button class="chip ${filter === k ? "on" : ""}" data-f="${k}">${l}<i>${T.filter(f).length}</i></button>`).join("")
+    + `<input id="q" placeholder="按标题、项目、处理人搜索" value="${esc(q)}">`;
+  const f = FILTERS.find(x => x[0] === filter)[2];
+  const qq = q.trim().toLowerCase();
+  const rows = T.filter(f).filter(t => !qq || [t.title, t.project, t.trace_id, ...t.steps.map(s => pname(s.platform))].some(x => String(x || "").toLowerCase().includes(qq)));
+  document.getElementById("flows").innerHTML = rows.length ? rows.map(t => {
+    const b = build(t);
+    return `<div class="flow" data-t="${esc(t.trace_id)}">
+      <div class="info"><h3>${esc(t.title)}</h3>
+        <div class="meta">${esc(SRC[t.source] || t.source)} · ${esc(KIND[t.kind] || t.kind)}${t.project ? " · " + esc(t.project) : ""} · ${dt(t.created_at)}</div>
+        <div class="meta"><span class="badge ${esc(t.status)}">${STATUS_ICON[t.status] || ""} ${esc(STATUS[t.status] || t.status)}</span>
+          <span class="mono">${esc(t.trace_id)}</span>${t.branch ? ` · <span class="mono">${esc(t.branch)}</span>` : ""}</div></div>
+      <div class="pipe" role="img" aria-label="${esc(b.nodes.map(n => SNAME[n.st] + "：" + n.state).join("，"))}">${b.nodes.map(n => nodeHTML(t, n)).join("")}</div>
+      ${sideHTML(t, b)}
+      ${open.has(t.trace_id) ? ganttHTML(t) : ""}</div>`;
+  }).join("") : `<div class="empty">这个筛选下没有工作串。可以在控制台里提交一个意见或改代码请求。</div>`;
+
+  document.getElementById("table").innerHTML = `<table class="alt"><tr><th>工作串</th><th>状态</th><th>当前阶段</th><th>处理人</th><th>进度</th><th>token</th></tr>
+    ${rows.map(t => { const b = build(t); const ps = [...new Set(t.steps.filter(s => s.platform).map(s => pname(s.platform)))].join("、");
+      return `<tr><td>${esc(t.title)}</td><td>${esc(STATUS[t.status] || t.status)}</td><td>${esc(SNAME[stageOf(t.stage)] || t.stage)}</td><td>${esc(ps || "—")}</td><td>${b.prog}%</td><td>${t.tokens || 0}</td></tr>`; }).join("")}</table>`;
+}
+
+async function tick() {
+  const live = document.getElementById("live");
+  try {
+    const r = await fetch("/api/flows", { cache: "no-store" });
+    data = await r.json();
+    const focus = document.activeElement && document.activeElement.id === "q";
+    render();
+    if (focus) { const el = document.getElementById("q"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    live.className = "live"; live.textContent = "实时 · " + hm(data.now);
+  } catch (e) { live.className = "live off"; live.textContent = "连接中断，重试中"; }
+}
+document.addEventListener("click", e => {
+  const c = e.target.closest("[data-f]"); if (c) { filter = c.dataset.f; render(); return; }
+  if (e.target.closest(".detail")) return;
+  const row = e.target.closest(".flow"); if (!row) return;
+  const id = row.dataset.t; open.has(id) ? open.delete(id) : open.add(id); render();
+});
+document.addEventListener("input", e => { if (e.target.id === "q") { q = e.target.value; render(); const el = document.getElementById("q"); el.focus(); el.setSelectionRange(q.length, q.length); } });
+const tip = document.getElementById("tip");
+document.addEventListener("mousemove", e => {
+  const el = e.target.closest("[data-tip]");
+  if (!el) { tip.style.display = "none"; return; }
+  tip.textContent = el.dataset.tip; tip.style.display = "block";
+  const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8), y = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8);
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+});
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>

@@ -349,9 +349,13 @@ class Automation:
         if "error" in r:
             return {"status": "failed", "output": r["error"], "summary": r["error"],
                     "outcome": None, "platform": platform, "agent_id": ""}
+        self._handler(t, f"{platform}|{r['sub_agent_id']}")
         res = {"status": "running"}
-        while res.get("status") == "running":
-            res = await self.hub.result(r["call_id"], wait_sec=300)
+        try:
+            while res.get("status") == "running":
+                res = await self.hub.result(r["call_id"], wait_sec=300)
+        finally:
+            self._handler(t, "")
         call = self.store.call(r["call_id"]) or {}
         agent = self.store.agent(r["sub_agent_id"]) or {}
         tokens = call.get("tokens") or 0
@@ -368,6 +372,11 @@ class Automation:
         self.store.set_status(DISPATCHER_ID, "idle")
         return {"status": res["status"], "output": out, "summary": res.get("summary") or "",
                 "outcome": outcome, "platform": platform, "agent_id": r["sub_agent_id"]}
+
+    def _handler(self, t: dict, who: str) -> None:
+        """记下现在是谁在处理这张单子（工作串视图显示「处理人」）。"""
+        self.store.update_ticket(t["trace_id"], current_agent=who,
+                                 current_since=time.time() if who else None)
 
     def _header(self, t: dict, extra: str = "") -> str:
         skill = f"，并使用 {t['skill']} skill" if t["skill"] else ""
@@ -473,8 +482,12 @@ class Automation:
         n = len([s for s in self.store.steps(t["trace_id"]) if s["kind"] == "check"]) + 1
         log = self.s.log_dir / t["trace_id"] / f"check-{n}.log"
         rule = self._rule(t["rule_id"])
-        ok, tail = await asyncio.to_thread(gitops.run_checks, t["worktree"], cmds,
-                                           rule["check_timeout_min"] * 60, log)
+        self._handler(t, "agenthub|完整检查")
+        try:
+            ok, tail = await asyncio.to_thread(gitops.run_checks, t["worktree"], cmds,
+                                               rule["check_timeout_min"] * 60, log)
+        finally:
+            self._handler(t, "")
         self.store.add_step(t["trace_id"], "check", stage="check", status="pass" if ok else "fail",
                             summary="检查通过" if ok else _clip(tail.splitlines()[-1] if tail else "检查失败", 200),
                             ref=str(log))
@@ -552,9 +565,13 @@ class Automation:
             return self._finish(t, "done", f"已合并 {short}")
         log = self.s.log_dir / t["trace_id"] / "verify.log"
         rule = self._rule(t["rule_id"])
-        ok, tail = await asyncio.to_thread(
-            gitops.verify_commit, proj["path"], t["merge_commit"], cmds,
-            rule["check_timeout_min"] * 60, self.s.work_dir, f"verify-{t['trace_id']}", log)
+        self._handler(t, "agenthub|合并后复检")
+        try:
+            ok, tail = await asyncio.to_thread(
+                gitops.verify_commit, proj["path"], t["merge_commit"], cmds,
+                rule["check_timeout_min"] * 60, self.s.work_dir, f"verify-{t['trace_id']}", log)
+        finally:
+            self._handler(t, "")
         self.store.add_step(t["trace_id"], "check", stage="verify", status="pass" if ok else "fail",
                             summary="合并后复检通过" if ok else _clip(tail.splitlines()[-1] if tail else "复检失败", 200),
                             ref=str(log))
@@ -702,6 +719,15 @@ class Automation:
             except gitops.GitError as e:
                 t["diff_stat"] = f"读取失败：{e}"
         return t
+
+    def flows(self, limit: int = 80) -> dict[str, Any]:
+        """工作串视图：每张工单的元数据 + 精简过的步骤 + 当前处理人。"""
+        tickets = self.store.tickets(limit)
+        steps = self.store.steps_for([t["trace_id"] for t in tickets])
+        for t in tickets:
+            t["steps"] = steps.get(t["trace_id"], [])
+            t["code_mode"] = t["mode"] in CODE_MODES
+        return {"now": time.time(), "tickets": tickets}
 
     def diff(self, trace_id: str) -> str | None:
         t = self.store.ticket(trace_id)

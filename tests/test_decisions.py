@@ -137,3 +137,12 @@ def test_release_and_push(pr_hub, repo, tmp_path):
     assert pr_hub.auto.push("demo")["ok"]
     assert "v0.1.0" in subprocess.run(["git", "tag"], cwd=remote, capture_output=True, text=True).stdout
     assert [o["kind"] for o in pr_hub.store.ops()][:2] == ["push", "push"]
+
+
+def test_flows_view_data(pr_hub):
+    t = to_merge(pr_hub)
+    f = pr_hub.auto.flows()
+    row = next(x for x in f["tickets"] if x["trace_id"] == t["trace_id"])
+    assert row["code_mode"] and row["current_agent"] == ""      # 处理完就清空处理人
+    assert {s["platform"] for s in row["steps"] if s["kind"] == "run"} == {"fake", "fake2"}
+    assert "payload" not in row

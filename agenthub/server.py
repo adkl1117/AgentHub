@@ -312,6 +312,14 @@ def build_server(hub: Hub) -> MCPServer:
     async def index(request: Request) -> Response:
         return FileResponse(WEB_DIR / "index.html")
 
+    @mcp.custom_route("/flow", methods=["GET"], include_in_schema=False)
+    async def flow_page(request: Request) -> Response:
+        return FileResponse(WEB_DIR / "flow.html")
+
+    @mcp.custom_route("/api/flows", methods=["GET"], include_in_schema=False)
+    async def flows(request: Request) -> Response:
+        return JSONResponse(hub.auto.flows())
+
     @mcp.custom_route("/api/state", methods=["GET"], include_in_schema=False)
     async def state(request: Request) -> Response:
         return JSONResponse(hub.snapshot())
