@@ -36,43 +36,56 @@ INSTRUCTIONS = (
 
 
 class Quota:
-    """剩余额度。目前只有 DeepSeek 提供查询接口（GET /user/balance），每分钟查一次。
-    Claude Code、Codex(ChatGPT 订阅)、Antigravity 没有公开的剩余额度接口，前端显示"无法查询"。"""
+    """DeepSeek 余额，每分钟刷新并保留最后一次成功的结果。"""
 
     TTL = 60
 
     def __init__(self) -> None:
         self._cache: dict[str, Any] = {}
-        self._at = 0.0
+        self._started = False
+        self._pending = False
         self._lock = threading.Lock()
 
+    def start(self) -> None:
+        def run():
+            while True:
+                self._refresh()
+                time.sleep(self.TTL)
+        with self._lock:
+            if not self._started:
+                self._started = True
+                threading.Thread(target=run, daemon=True).start()
+
     def get(self) -> dict[str, Any]:
-        if time.time() - self._at > self.TTL and self._lock.acquire(blocking=False):
-            self._at = time.time()
-            threading.Thread(target=self._refresh, daemon=True).start()
-        return self._cache
+        with self._lock:
+            if not self._started and not self._cache and not self._pending:
+                self._pending = True
+                threading.Thread(target=self._refresh, daemon=True).start()
+            return self._cache
 
     def _refresh(self) -> None:
+        key = os.environ.get("DEEPSEEK_API_KEY")
         try:
-            key = os.environ.get("DEEPSEEK_API_KEY")
             if not key:
-                self._cache = {"deepseek": {"error": "未设置 DEEPSEEK_API_KEY"}}
-                return
+                raise ValueError("未设置 DEEPSEEK_API_KEY")
             req = urllib.request.Request("https://api.deepseek.com/user/balance",
                                          headers={"Authorization": f"Bearer {key}",
                                                   "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=10) as r:
                 data = json.loads(r.read().decode())
             infos = data.get("balance_infos") or []
-            self._cache = {"deepseek": {
-                "available": data.get("is_available"),
-                "balances": [{"currency": i.get("currency"), "total": i.get("total_balance")}
-                             for i in infos],
-                "at": time.time()}}
-        except Exception as e:  # 网络错误不影响主流程
-            self._cache = {"deepseek": {"error": f"查询失败：{type(e).__name__}"}}
-        finally:
-            self._lock.release()
+            entry = {"available": data.get("is_available"),
+                     "balances": [{"currency": i.get("currency"), "total": i.get("total_balance")}
+                                  for i in infos],
+                     "at": time.time()}
+        except Exception as e:
+            error = f"查询失败：{type(e).__name__}" if key else "未设置 DEEPSEEK_API_KEY"
+            with self._lock:
+                self._cache = {"deepseek": {**self._cache.get("deepseek", {}), "error": error,
+                                            "error_at": time.time()}}
+            return
+        with self._lock:
+            self._cache = {"deepseek": entry}
 
 
 # Antigravity 的模型档位；其余按具体模型 id 传（例如 gemini-4-hydrogen-xhigh、gemini-3.8-flash-high）
@@ -106,7 +119,7 @@ class Hub:
         self.tasks: set[asyncio.Task] = set()
         self.allow_write = os.environ.get("AGENTHUB_ALLOW_WRITE") == "1"
         self.quota = Quota()
-        self.limits = Limits()
+        self.limits = Limits(state_file=settings.data_dir / "limits.json")
         self.auto = Automation(self, rules)
         # 桥接平台（没有命令行的 agent，例如 Windows 版 Antigravity）：任务排队，
         # 由该平台里常驻的桥接进程来取，结果靠子 agent 自己 hub_done 交回。
@@ -601,6 +614,8 @@ def main() -> None:
     hub = Hub(s)
     print(f"AgentHub 已启动：MCP http://{s.host}:{s.port}/mcp  前端 http://{s.host}:{s.port}/")
     print(f"数据库：{s.db_path}")
+    hub.limits.start()
+    hub.quota.start()
     uvicorn.run(build_app(hub), host=s.host, port=s.port, log_level="warning")
 
 
