@@ -1,4 +1,13 @@
 import asyncio
+import io
+import json
+import sys
+import time
+
+import pytest
+
+from agenthub.limits import Limits, parse_codex_rate_limits, read_codex_limits_live
+from agenthub.server import Quota
 
 from agenthub.store import Store
 
@@ -210,3 +219,99 @@ def test_rules_project_placeholders():
     from agenthub.config import REPO_ROOT
     p = _expand_project({"path": "{code}", "base": "main", "checks": ["{python} -m pytest -q"]})
     assert p["path"] == str(REPO_ROOT) and p["checks"] == [f'"{sys.executable}" -m pytest -q']
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+def test_parse_codex_rate_limits(by_id):
+    rl = {"primary": {"usedPercent": 16, "windowDurationMins": 300, "resetsAt": 1796043495},
+          "secondary": {"usedPercent": 18, "windowDurationMins": 10080, "resetsAt": 1796591877},
+          "planType": "plus"}
+    result = {"rateLimits": rl}
+    if by_id:
+        result = {"rateLimitsByLimitId": {"codex": rl}, "rateLimits": {"planType": "other"}}
+    assert parse_codex_rate_limits(result, 42) == {
+        "source": "Codex 官方接口", "live": True, "at": 42, "plan": "plus",
+        "five_hour": {"used": 16, "minutes": 300, "resets_at": 1796043495},
+        "seven_day": {"used": 18, "minutes": 10080, "resets_at": 1796591877}}
+    for bad in (None, [], {}, {"rateLimits": {"primary": "无效"}}):
+        assert parse_codex_rate_limits(bad, 42) is None
+
+
+@pytest.mark.parametrize("mode", ["success", "error", "hang"])
+def test_codex_live_protocol(tmp_path, mode):
+    script = tmp_path / "fake.py"
+    script.write_text("""import sys, json, time
+mode = sys.argv[1]
+assert sys.argv[2] == "app-server"
+for method in ("initialize", "initialized", "account/rateLimits/read"):
+    msg = json.loads(sys.stdin.readline())
+    assert msg["jsonrpc"] == "2.0" and msg["method"] == method
+    if method == "initialize":
+        assert msg["params"]["clientInfo"]["name"] == "agenthub"
+        print('{"id":1,"result":{}}', flush=True)
+print("non-json")
+print('{"method":"notification"}', flush=True)
+if mode == "hang":
+    time.sleep(30)
+elif mode == "error":
+    print('{"id":2,"error":{"code":-1}}', flush=True)
+else:
+    print('{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":16}}}}', flush=True)
+sys.stdin.read()
+""", encoding="utf-8")
+    start = time.monotonic()
+    entry = read_codex_limits_live([sys.executable, str(script), mode], timeout=2)
+    if mode == "success":
+        assert entry["five_hour"]["used"] == 16 and entry["live"]
+    else:
+        assert entry is None
+    assert time.monotonic() - start < 4
+
+
+def test_limits_refresh_codex():
+    live = {"at": 20, "live": True, "source": "Codex 官方接口"}
+    results = iter([live, None, None])
+    files = iter([{"at": 10}, {"at": 30}])
+    limits = Limits(codex_live=lambda: next(results), codex_files=lambda: next(files))
+    limits.refresh_codex()
+    assert limits.get()["codex"]["live"]
+    limits.refresh_codex()
+    assert limits.get()["codex"]["at"] == 20
+    limits.refresh_codex()
+    assert limits.get()["codex"]["at"] == 30
+    limits = Limits(codex_live=lambda: None, codex_files=lambda: {"at": 10})
+    limits.refresh_codex()
+    entry = limits.get()["codex"]
+    assert entry["live"] is False and entry["hint"] == "使用 Codex 后更新"
+
+
+def test_claude_persistence_and_age(tmp_path, monkeypatch):
+    state = tmp_path / "data" / "limits.json"
+    monkeypatch.setattr(time, "time", lambda: 100)
+    limits = Limits(state)
+    limits.update_claude({"five_hour": {"used_percentage": 50, "resets_at": 110},
+                          "seven_day": {"used_percentage": 60, "resets_at": 90}})
+    monkeypatch.setattr(time, "time", lambda: 125)
+    entry = Limits(state).get()["claude"]
+    assert entry == limits.get()["claude"]
+    assert entry["age"] == 25 and entry["live"] is False
+    assert entry["five_hour"]["stale"] and entry["seven_day"]["used"] == 60
+    state.write_text("{", encoding="utf-8")
+    assert "还没收到数据" in Limits(state).get()["claude"]["hint"]
+
+
+def test_quota_keeps_last_good_balance(monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError()
+    quota = Quota()
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    data = {"is_available": True, "balance_infos": [{"currency": "CNY", "total_balance": "49.71"}]}
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: io.BytesIO(json.dumps(data).encode()))
+    quota._refresh()
+    good = quota.get()["deepseek"]
+    assert good["balances"] == [{"currency": "CNY", "total": "49.71"}] and good["available"]
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    quota._refresh()
+    cached = quota.get()["deepseek"]
+    assert cached == {**good, "error": "查询失败：OSError", "error_at": cached["error_at"]}
+    assert cached["error_at"] >= good["at"]
