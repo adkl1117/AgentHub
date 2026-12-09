@@ -33,6 +33,8 @@ class Settings:
     max_event_chars: int = 8000    # 事件正文上限
     max_event_chain: int = 2       # agent 上报的事件最多再引出几层新工单（防循环）
     schedule_tick_sec: float = 30
+    parent_wait_hours: float = 24  # 子 agent 等上级答复的上限，超过就把调用标为失败
+    stale_agent_hours: float = float(os.environ.get("AGENTHUB_STALE_HOURS", "6"))  # 在岗 agent 超过这么久没动静且没有进行中的调用，标为 expired
 
     @property
     def data_dir(self) -> Path:

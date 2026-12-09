@@ -141,6 +141,7 @@
   <span id="live" class="live">实时</span>
   <span class="sp"></span>
   <a href="/#flow" style="font-size:13px">← 打开带侧边栏的界面</a>
+  <button class="chip" data-lang-btn translate="no">English</button>
 </header>
 <div class="wrap">
   <div class="top">
@@ -166,6 +167,7 @@
   </div>
 </div>
 <div id="tip"></div>
+<script src="/static/i18n.js"></script>
 <script>
 if (new URLSearchParams(location.search).get("embed")) document.body.classList.add("embed");
 const PNAME = { "claude": "Claude Code", "codex": "Codex", "codex-deepseek": "Codex·DeepSeek", "antigravity": "Antigravity", "agenthub": "AgentHub" };
@@ -181,8 +183,8 @@ const SHORT = ["event", "triage", "end"];
 const SNAME = { event: "事件", triage: "核实", code: "改代码", check: "完整检查", review: "审查", merge: "合并", verify: "合并后复检", end: "结案" };
 const stageOf = s => s === "fix" ? "code" : s === "revert" ? "verify" : s;
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const hm = ts => ts ? new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "";
-const dt = ts => ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+const hm = ts => ts ? new Date(ts * 1000).toLocaleTimeString(I18N.loc, { hour12: false }) : "";
+const dt = ts => ts ? new Date(ts * 1000).toLocaleString(I18N.loc, { hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 const dur = s => { s = Math.max(0, Math.round(s)); return s < 60 ? s + " 秒" : s < 3600 ? Math.floor(s / 60) + " 分 " + (s % 60) + " 秒" : (s / 3600).toFixed(1) + " 小时"; };
 const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n || 0);
 const pname = p => PNAME[p] || p;
@@ -257,15 +259,15 @@ function ganttHTML(t) {
     if (["run", "check"].includes(s.kind) || s.kind === "decision" || (s.kind === "commit" && s.status === "merged")) {
       const a = s.kind === "decision" ? s.at : prev;
       const cls = s.kind === "check" ? (s.status === "fail" ? "fail" : "chk") : s.kind === "decision" ? "dec" : (s.status !== "done" && s.kind === "run") ? "fail" : "";
-      const who = s.kind === "run" ? pname(s.platform) : s.kind === "decision" ? "你" : "AgentHub";
-      const lane = s.kind === "decision" ? "你的决定" : SNAME[st] || st;
+      const who = s.kind === "run" ? pname(s.platform) : s.kind === "decision" ? I18N.t("你") : "AgentHub";
+      const lane = I18N.t(s.kind === "decision" ? "你的决定" : SNAME[st] || st);
       (lanes[lane] ||= []).push(`<div class="gbar ${cls}" style="left:${X(a)}%;width:max(6px, ${X(s.at) - X(a)}%)"
         data-tip="${esc(`${lane} · ${who}\n${hm(a)} – ${hm(s.at)}（${dur(s.at - a)}）\n${s.summary || s.status}`)}"></div>`);
     }
     prev = s.at;
   }
   const rows = Object.entries(lanes).map(([k, bars]) => `<div class="glane"><div class="lab">${esc(k)}</div><div class="gtrack">${bars.join("")}</div></div>`).join("");
-  const steps = S.map(s => `<li><span class="mono muted">${hm(s.at)}</span><span>${s.platform ? `<b>${esc(pname(s.platform))}</b> ` : ""}${esc(s.summary || s.status)}</span></li>`).join("");
+  const steps = S.map(s => `<li><span class="mono muted">${hm(s.at)}</span><span>${s.platform ? `<b>${esc(pname(s.platform))}</b> ` : ""}${["run", "review", "check"].includes(s.kind) ? `<span translate="no">${esc(s.summary || s.status)}</span>` : esc(s.summary || s.status)}</span></li>`).join("");
   return `<div class="detail"><div class="gantt">${rows}<div class="gaxis"><div></div><div><span>${hm(t0)}</span><span>${hm(t1)}</span></div></div></div>
     <div class="legend"><span><span class="lg" style="background:var(--b450);border-radius:3px"></span>agent 处理</span>
       <span><span class="lg" style="background:var(--b250);border-radius:3px"></span>AgentHub 检查</span>
@@ -308,10 +310,10 @@ function render() {
   document.getElementById("flows").innerHTML = rows.length ? rows.map(t => {
     const b = build(t);
     return `<div class="flow" data-t="${esc(t.trace_id)}">
-      <div class="info"><h3>${esc(t.title)}</h3>
-        <div class="meta">${esc(SRC[t.source] || t.source)} · ${esc(KIND[t.kind] || t.kind)}${t.project ? " · " + esc(t.project) : ""} · ${dt(t.created_at)}</div>
+      <div class="info"><h3 translate="no">${esc(t.title)}</h3>
+        <div class="meta">${esc(SRC[t.source] || t.source)} · ${esc(KIND[t.kind] || t.kind)}${t.project ? ` · <span translate="no">${esc(t.project)}</span>` : ""} · ${dt(t.created_at)}</div>
         <div class="meta"><span class="badge ${esc(t.status)}">${STATUS_ICON[t.status] || ""} ${esc(STATUS[t.status] || t.status)}</span>
-          <span class="mono">${esc(t.trace_id)}</span>${t.branch ? ` · <span class="mono">${esc(t.branch)}</span>` : ""}</div></div>
+          <span class="mono" translate="no">${esc(t.trace_id)}</span>${t.branch ? ` · <span class="mono" translate="no">${esc(t.branch)}</span>` : ""}</div></div>
       <div class="pipe" role="img" aria-label="${esc(b.nodes.map(n => SNAME[n.st] + "：" + n.state).join("，"))}">${b.nodes.map(n => nodeHTML(t, n)).join("")}</div>
       ${sideHTML(t, b)}
       ${open.has(t.trace_id) ? ganttHTML(t) : ""}</div>`;
@@ -319,7 +321,7 @@ function render() {
 
   document.getElementById("table").innerHTML = `<table class="alt"><tr><th>工作串</th><th>状态</th><th>当前阶段</th><th>处理人</th><th>进度</th><th>token</th></tr>
     ${rows.map(t => { const b = build(t); const ps = [...new Set(t.steps.filter(s => s.platform).map(s => pname(s.platform)))].join("、");
-      return `<tr><td>${esc(t.title)}</td><td>${esc(STATUS[t.status] || t.status)}</td><td>${esc(SNAME[stageOf(t.stage)] || t.stage)}</td><td>${esc(ps || "—")}</td><td>${b.prog}%</td><td>${t.tokens || 0}</td></tr>`; }).join("")}</table>`;
+      return `<tr><td translate="no">${esc(t.title)}</td><td>${esc(STATUS[t.status] || t.status)}</td><td>${esc(SNAME[stageOf(t.stage)] || t.stage)}</td><td>${esc(ps || "—")}</td><td>${b.prog}%</td><td>${t.tokens || 0}</td></tr>`; }).join("")}</table>`;
 }
 
 async function tick() {

@@ -136,9 +136,8 @@ def test_pr_flow_review_keeps_failing(pr_hub):
 def test_write_grant(hub, tmp_path):
     async def go():
         main = hub.register("claude", "主控")["agent_id"]
-        assert "error" in await hub.call(main, "fake", "x", "y", str(tmp_path), write=True)
         r = await hub.call(main, "fake", "x", "y", str(tmp_path), write=True, grant_write=True)
-        assert "call_id" in r
+        assert "call_id" in r and "write" not in r and not hub.write_requests
         await hub.result(r["call_id"], wait_sec=20)
     run(go())
 

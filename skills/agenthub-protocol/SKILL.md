@@ -21,20 +21,23 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 |---|---|---|
 | 开始 | `hub_register(platform, responsibility)`，记住返回的 `agent_id` | 不用登记，直接用任务里给的 `agent_id` |
 | 状态变化 | `hub_status(agent_id, working/waiting/idle, note)` | 同左，只在阶段变化时更新 |
-| 有问题 | 问用户 | `hub_send(agent_id, "parent", ...)`，然后继续做不受影响的部分 |
+| 有问题 | 问用户 | 一般的话 `hub_send(agent_id, "parent", ...)`；要上级确认/审核才能继续时用 `hub_ask(agent_id, question)`，不要 hub_send 后空等 |
 | 结束 | `hub_status(agent_id, "done")` | `hub_done(agent_id, summary)`，最终回复只写结论 |
 
 `platform` 填 `claude`、`codex`、`codex-deepseek` 或 `antigravity`。
 `antigravity` 最便宜（默认 flash 模型），适合查资料、读代码、整理清单这类简单子任务；它要求 Antigravity 开着且桥接在线，`hub_agents` 的 `callable_platforms` 里没有它就换别的平台。
 调 antigravity 时可加 `model`：`flash_lite`、`flash`（默认）、`pro`，或 Antigravity 里的具体模型名（例如 `gemini-4-hydrogen-xhigh`；写 `hydrogen xhigh` 会自动补全成它）。模型名不存在时 Antigravity 会改用 flash。
+编程任务默认派 `codex`（不传 model/effort 时用 gpt-6.2-sol + high）；作为主 agent 统筹一个项目时，按 `agenthub-lead` skill 的"规划 → Codex 编程 → 审核 → 返工"流程走。
 `responsibility` 用一句话写清楚，例如"实现登录接口并补单元测试"。
 
 ## 3. 派活（主 agent）
 
-1. 先用 `hub_agents()` 看谁在岗、负责什么，避免重复派活。
+1. 先用 `hub_agents()` 看谁在岗、负责什么，避免重复派活；看 `platforms` 里各平台的能力（matlab、网络等），任务有要求就传 `requires=[...]`，拿不准用 `hub_preflight` 预检；`model`/`effort` 可指定模型和推理强度。
 2. `hub_call(caller_id, platform, responsibility, task, cwd)` 会立刻返回 `call_id`。
 3. 等结果用 `hub_result(call_id, wait_sec=50)`，没完成就再调一次。不要用更短的间隔反复查。
-4. 完整输出只返回一次，需要留档就写进自己的记录文件。
+4. `hub_calls(status="active")` 看进行中的调用；不要的用 `hub_cancel(caller_id, call_id, reason)` 取消。
+5. `hub_result` 返回 `waiting_for_parent` 是子 agent 在提问（带 `question`）：用 `hub_continue(caller_id, call_id, reply)` 答复，它会带着原上下文继续，再照常 `hub_result`。
+6. 完整输出只内联返回一次；之后（包括服务重启后）可读返回的 `output_path` 文件。
 
 子 agent **看不到你的对话**，所以 `task` 要自带全部必要信息，按这个格式写：
 
@@ -46,8 +49,11 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 交付：结论 + 改动文件列表；过程写进自己的记录
 ```
 
-子 agent 默认**只读**。需要写文件时，由用户在 AgentHub 打开 `AGENTHUB_ALLOW_WRITE=1`，主 agent 再传 `write=true`。
+子 agent 默认**只读**。需要写文件时传 `write=true`：返回里若有 `write: "pending"`，说明在等用户于控制台批准这一次请求，照常 `hub_result` 等结果即可；用户可能改成只读运行或拒绝（拒绝时结果为 failed），不要重复发起。
+写任务要带 `write_paths`（可改的文件/目录，缺省为整个 cwd）；并行派活时范围不能重叠，重叠的 `hub_call` 会被拒绝；越界改动会被记录并通知你（不会自动回滚）。
 两个 agent 不要同时改同一个文件。在 `note` 里写清楚你正在改的文件。
+
+命令行子 agent 调 `hub_ask` 后直接结束本轮（把进度写进笔记），上级答复后会用原会话唤醒；能阻塞的平台（如 Antigravity）可用 `wait_sec` 等答复。
 
 ## 4. 传话格式
 
@@ -67,7 +73,9 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 - **攒着问。** 把问题合在一条消息里，不要一个问题发一条。
 - **在自然节点查信箱。** 只在一个阶段结束时调用 `hub_inbox`，不要每一步都查。`hub_status` 返回的 `inbox` 数字为 0 时就不用查。
 - **不重复对方已经知道的事。** 回复时不复述对方的问题。
-- **汇报要短。** `hub_done` 的 summary 不超过 500 字，写"完成了什么、产出在哪、还剩什么"。
+- **汇报要短。** `hub_done` 的 summary 不超过 500 字，写"完成了什么、产出在哪、还剩什么"。在 antigravity 这类平台上拿得到自己的 token 用量时，可以在 `hub_done` 里加 `tokens=<整数>` 自报（平台会标注为自报）。
+- **想比较各平台的花费**用 `hub_costs(days=7)`。
+- 长时间（默认 6 小时）没动静且没有进行中调用的 agent 会被标为 `expired`；你继续干活时再 `hub_status` 或用旧 id `hub_register` 即可恢复。
 
 ## 6. 自己做记录
 

@@ -40,6 +40,12 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 
 双击代码目录里的 `start.bat`：它用代码目录的 `.venv` 启动服务，数据写到 `AGENTHUB_HOME`（默认 `D:\AgentHub`），几秒后浏览器会自动打开 <http://127.0.0.1:8765/>。服务已经在运行时，再双击只会打开控制台，不会起第二个。
 
+### 只允许一个实例
+
+服务启动时会在数据目录（`AGENTHUB_HOME\data`）里对 `agenthub.lock` 加独占锁，并把 pid、python、代码目录、端口写进 `agenthub.pid.json`；第二个实例会直接退出并告诉你谁在运行。端口也用独占方式监听，避免 Windows 上两个进程绑同一端口、请求随机落到不同实例。
+
+想确认连的是哪个实例：访问 <http://127.0.0.1:8765/api/health>（控制台标题旁也显示 pid 和代码目录），或看 `hub_agents` 返回里的 `hub` 字段。旧的 `D:\AgentHub\start.bat` 是旧版本，应停用，只用代码目录里的 `start.bat`。
+
 ## 把 AgentHub 接进三个工具
 
 | 工具 | 说明 |
@@ -50,6 +56,23 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 | Claude 桌面版的聊天 | 聊天只认 stdio，用转接程序 `agenthub.stdio_proxy`：把 [`config/snippets/claude-desktop.json`](config/snippets/claude-desktop.json) 的 `mcpServers` 合并进 `claude_desktop_config.json`（商店版在 `%LOCALAPPDATA%\Claude-Data\claude_<id>\`），完全退出桌面版再打开。网页版 claude.ai 和云端会话连不到本机，用不了 |
 
 这些配置文件本身在 C 盘用户目录里，因为它们属于各个工具，我们只往里加几行。
+
+## 固定流程：Claude 规划审核，Codex 编程
+
+skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) 把分工固定下来：
+
+- **Claude（主 agent，建议 Opus）**：拆任务、写任务单、审核、汇报，不自己写代码。
+- **Codex（子 agent）**：写代码和测试。默认模型 `gpt-6.2-sol`、推理强度 `high`，写在 `config/agents.json` 的 `default_model` / `default_effort`，`hub_call` 不传 model/effort 时就用它们（传了就以传的为准）。
+- Codex 交回后 Claude 读 diff、自己跑测试，不通过就带意见返工，同一任务最多返工 1 次，再不过就交给你决定。
+- 查资料、写文档这类文本活仍可派 `antigravity` 或 `codex-deepseek`。
+
+用法：重新运行一次 `scripts\install.ps1`（把新 skill 复制到 `%USERPROFILE%\.claude\skills`），然后在 Claude Code 里用 Opus 说：
+
+```
+/agenthub-lead 给 <仓库路径> 做 <一句话目标>
+```
+
+注意：如果 `D:\AgentHub\config\agents.json` 存在，它会**整份**覆盖代码目录里的 `config/agents.json`。改了代码目录的配置后，要么删掉那份覆盖，要么同步过去。`hub_agents` 返回的 `hub.agents_file` 显示实际生效的是哪一份。
 
 ## 控制台能看到什么
 
@@ -71,12 +94,15 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 |---|---|
 | `hub_register` | 主 agent 登记自己，拿到 `agent_id` |
 | `hub_status` | 更新状态和一句话备注，顺便返回未读消息数 |
-| `hub_agents` | 看谁在岗、负责什么，以及可以调用哪些平台 |
+| `hub_agents` | 看谁在岗、负责什么，以及可以调用哪些平台；`active_only` 可传 true/false（也认 "true"/"false"），传 false 时最多返回最近 50 条，含已完成、失败和已过期的 |
 | `hub_send` / `hub_inbox` | 传话和收信。单条不超过 2000 字，读后删除 |
 | `hub_call` | 派一个子 agent（`claude` / `codex` / `codex-deepseek` / `antigravity`），立刻返回 `call_id` |
 | `hub_result` | 查结果，可以等最多 `wait_sec` 秒 |
-| `hub_done` | 子 agent 交差，写"完成了什么"（不超过 500 字）；自动化工单还要传 `outcome` |
+| `hub_done` | 子 agent 交差，写"完成了什么"（不超过 500 字）；自动化工单还要传 `outcome`；可选 `tokens`（整数）自报用量，只对拿不到用量的桥接平台（antigravity）生效，成本统计里单独标为自报 |
+| `hub_costs` | 近 `days` 天（默认 7）终态调用的成本：按平台、平台+模型汇总调用数、成败、tokens 总和/平均、平均/总耗时，拿不到 tokens 的调用单独计数；控制台有同样的"成本对比"表，接口 `GET /api/costs?days=7` |
 | `hub_event` | 向自动化中台报告一个要处理的问题，中台去重、排队、派单 |
+
+登记过的 agent 如果状态是 working/waiting/idle，却超过 6 小时（`Settings.stale_agent_hours`，环境变量 `AGENTHUB_STALE_HOURS` 可改）没有任何动静、也没有进行中的调用，会在服务启动时和之后的列表/刷新时被标为 `expired`（控制台显示"已过期"，不再算在岗）。用旧 id 再 `hub_register` 或 `hub_status` 会恢复为 working。
 
 ## 自动化工单
 
@@ -85,7 +111,9 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ## 安全默认值
 
 - **只监听本机**：服务只绑定 `127.0.0.1`。设置环境变量 `AGENTHUB_TOKEN` 后，`/mcp` 需要带 `Authorization: Bearer` 头。
-- **子 agent 默认只读**：要让子 agent 写文件，需要启动前设置 `AGENTHUB_ALLOW_WRITE=1`。
+- **子 agent 默认只读，写权限逐个请求授权**：主 agent 用 `write=true` 调用时，请求会出现在控制台「待你决定」，显示谁要派谁、职责、任务和工作目录，你对这一次选「允许写入」「只读运行」或「拒绝」；30 分钟没人决定会自动取消。想省掉逐个确认，可在启动前设置 `AGENTHUB_ALLOW_WRITE=1` 作为全局默认。自动化工单的写权限仍按 rules.json 自动授予。
+  - **按授权自动放行**：在请求卡片上选「允许并授权」（1/4/8/24 小时，目录可选请求目录或它的上两级），或在控制台「手动授权」，之后该平台在该目录下的写入不再询问（`write_decision` 为 `grant:<id>`）；可随时撤销、到期自动失效。只有控制台能创建授权，agent 没有这样的工具。
+  - **写入范围**：`hub_call` 的 `write_paths` 写明可改的文件/目录（缺省整个 `cwd`）。进行中调用的范围不能重叠，重叠会被拒绝；结束时若 `cwd` 是 git 仓库，会对比 `git status`，范围外的新改动记为 `scope_violations`、在摘要里标注并通知上级，不会自动回滚；非 git 目录跳过检测（`scope_check` 为 skipped）。
 - **防止互相调用失控**：调用最多 2 层，同时最多运行 2 个子 agent，每次调用默认 10 分钟超时，超时会结束整个进程树。
 - **常用设置项**：上面这些限制在 `agenthub/config.py` 的 `Settings` 里修改。另外 `AGENTHUB_HOME` 是数据目录，默认 `D:\AgentHub`；`AGENTHUB_PORT` 是端口，默认 8765。
 

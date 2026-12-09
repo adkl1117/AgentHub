@@ -19,9 +19,27 @@ agent_id = next((p.split("=", 1)[1] for p in task.replace("，", " ").split() if
 
 
 def reply(text):
-    print(json.dumps({"result": text, "usage": {"input_tokens": 1200, "output_tokens": 300}}))
+    print(json.dumps({"result": text, "session_id": "sess-fake",
+                      "usage": {"input_tokens": 1200, "output_tokens": 300}}))
     sys.exit(0)
 
+
+if "--resume" in sys.argv:   # 续跑：回复里带会话 id 和上级的答复（hub_continue 测试用）
+    reply(f"resumed {sys.argv[sys.argv.index('--resume') + 1]}: {task.strip()}")
+if "ASK_PARENT" in task:     # 模拟子 agent 提问后结束本轮（测试里直接调 hub.ask）
+    time.sleep(1.5)
+    reply("asked parent")
+
+
+if "PRINT_ENV" in task:   # 测试用：回显环境变量
+    import os
+    reply(f"PYTHONUTF8={os.environ.get('PYTHONUTF8')} PYTHONIOENCODING={os.environ.get('PYTHONIOENCODING')}")
+if "只运行下面这条命令" in task:   # 测试用：模拟 hub_preflight 的 check 任务
+    cmd = task.split("命令：", 1)[1].strip()
+    reply(f"EXIT_CODE: {3 if 'FAILCMD' in cmd else 0}\nran {cmd}")
+for rel in re.findall(r"WRITE_FILE=(\S+)", task):   # 测试用：在当前目录写文件（越界检测）
+    Path(rel).parent.mkdir(parents=True, exist_ok=True)
+    Path(rel).write_text("x", encoding="utf-8")
 
 if "[AgentHub 工单]" in task:
     stage = re.search(r"阶段=(\w+)", task).group(1)

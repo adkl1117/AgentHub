@@ -1,5 +1,5 @@
 {
-  "_说明": "每个可被调用的 agent 平台怎么启动。cmd=基础命令，readonly_args/write_args=只读或可写时追加的参数，tail=放在最后的参数。prompt_via=stdin 表示任务从标准输入传入，arg 表示替换 {prompt}。parse=text | json:<字段> | file（读 {outfile}）。",
+  "_说明": "每个可被调用的 agent 平台怎么启动。cmd=基础命令，readonly_args/write_args=只读或可写时追加的参数，tail=放在最后的参数。prompt_via=stdin 表示任务从标准输入传入，arg 表示替换 {prompt}。parse=text | json:<字段> | file（读 {outfile}）。 session_from=怎么从输出取会话 id（json:<字段> 或 regex:<正则，第 1 组是 id>），resume=续跑时追加在 cmd 后的参数，resume_cmd=完整的续跑命令模板（其中 {mode_args} 展开成只读/可写参数）；两者配齐才支持 hub_continue 续跑，{session_id} 会被替换。 capabilities={matlab,gpu,network,writable,notes}（hub_agents 展示，hub_call 的 requires 与明确为 false 的能力冲突时直接拒绝）；preflight={cmd,timeout_sec,expect}（hub_preflight 直接运行的预检命令）；model_args/effort_args=传了 model/effort 时追加的参数（{model}/{effort} 会替换，模板里写 {model_args}/{effort_args} 可指定位置）；model_from=从输出取实际模型（json:<点路径> | json-keys:<字段> | regex:<正则>）；models=可选模型列表（仅展示）。 default_model/default_effort=命令行平台在 hub_call 没传 model/effort 时实际使用的值（传给 CLI，hub_agents 会显示）。",
   "claude": {
     "cmd": [
       "claude",
@@ -18,10 +18,27 @@
       "acceptEdits"
     ],
     "prompt_via": "stdin",
-    "parse": "json:result"
+    "parse": "json:result",
+    "session_from": "json:session_id",
+    "resume": [
+      "--resume",
+      "{session_id}"
+    ],
+    "capabilities": {
+      "matlab": true,
+      "network": true,
+      "notes": "命令行权限由 allowedTools 决定：默认只给了读写工具，要跑命令需在 write_args 的 allowedTools 里加 Bash"
+    },
+    "model_args": [
+      "--model",
+      "{model}"
+    ],
+    "model_from": "json-keys:modelUsage"
   },
   "codex": {
-    "_说明": "参数已用 codex-cli 0.171 的 codex exec --help 核对：--sandbox、--output-last-message、末尾 '-' 从标准输入读任务",
+    "_说明": "参数已用 codex-cli 0.171 的 codex exec --help 核对：--sandbox、--output-last-message、末尾 '-' 从标准输入读任务；resume_cmd 是续跑用的完整命令（用于 hub_continue）：exec 的选项写在 resume 子命令之前，{mode_args} 处会展开成 readonly_args/write_args，tail 仍追加在最后。需在本机用 codex exec resume --help 核对 `codex exec <选项> resume <id> -` 这个顺序是否可用（--sandbox、--output-last-message、-p、从标准输入读任务）；不支持就调整顺序或删掉 resume_cmd/session_from 让 hub_continue 改走信箱。",
+    "default_model": "gpt-6.2-sol",
+    "default_effort": "high",
     "cmd": [
       "codex",
       "exec",
@@ -41,10 +58,44 @@
       "-"
     ],
     "prompt_via": "stdin",
-    "parse": "file"
+    "parse": "file",
+    "session_from": "regex:session id:\\s*([0-9a-fA-F-]{8,})",
+    "resume_cmd": [
+      "codex",
+      "exec",
+      "--skip-git-repo-check",
+      "--output-last-message",
+      "{outfile}",
+      "{model_args}",
+      "{effort_args}",
+      "{mode_args}",
+      "resume",
+      "{session_id}"
+    ],
+    "capabilities": {
+      "matlab": false,
+      "network": false,
+      "notes": "workspace-write 沙箱默认无网；Windows 沙箱里 MATLAB 会报 File system inconsistency，需要 MATLAB 的任务换平台"
+    },
+    "model_args": [
+      "-m",
+      "{model}"
+    ],
+    "effort_args": [
+      "-c",
+      "model_reasoning_effort={effort}"
+    ],
+    "model_from": "regex:(?m)^model:\\s*(\\S+)",
+    "models": [
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gpt-6.1-sol",
+      "gpt-6.1-terra",
+      "gpt-6-sol"
+    ]
   },
   "codex-deepseek": {
-    "_说明": "-p deepseek 读 ~/.codex/deepseek.config.toml（新版 Codex 不再接受 config.toml 里的 [profiles.deepseek]）",
+    "_说明": "-p deepseek 读 ~/.codex/deepseek.config.toml（新版 Codex 不再接受 config.toml 里的 [profiles.deepseek]）；resume_cmd 是续跑用的完整命令（用于 hub_continue）：exec 的选项写在 resume 子命令之前，{mode_args} 处会展开成 readonly_args/write_args，tail 仍追加在最后。需在本机用 codex exec resume --help 核对 `codex exec <选项> resume <id> -` 这个顺序是否可用（--sandbox、--output-last-message、-p、从标准输入读任务）；不支持就调整顺序或删掉 resume_cmd/session_from 让 hub_continue 改走信箱。；deepseek 的模型名以 ~/.codex/deepseek.config.toml（profile）里的为准，-m 会覆盖它，传错会报错。",
     "cmd": [
       "codex",
       "exec",
@@ -66,11 +117,49 @@
       "-"
     ],
     "prompt_via": "stdin",
-    "parse": "file"
+    "parse": "file",
+    "session_from": "regex:session id:\\s*([0-9a-fA-F-]{8,})",
+    "resume_cmd": [
+      "codex",
+      "exec",
+      "-p",
+      "deepseek",
+      "--skip-git-repo-check",
+      "--output-last-message",
+      "{outfile}",
+      "{model_args}",
+      "{effort_args}",
+      "{mode_args}",
+      "resume",
+      "{session_id}"
+    ],
+    "capabilities": {
+      "matlab": false,
+      "network": false,
+      "notes": "workspace-write 沙箱默认无网；Windows 沙箱里 MATLAB 会报 File system inconsistency，需要 MATLAB 的任务换平台"
+    },
+    "model_args": [
+      "-m",
+      "{model}"
+    ],
+    "effort_args": [
+      "-c",
+      "model_reasoning_effort={effort}"
+    ],
+    "model_from": "regex:(?m)^model:\\s*(\\S+)"
   },
   "antigravity": {
     "_说明": "Windows 版 Antigravity 没有 agy 命令行，所以走桥接：任务在 AgentHub 排队，由 Antigravity 里常驻的 AgentHub 桥接 sidecar（agenthub/antigravity_bridge.py）取走并新开对话，子 agent 用 hub_done 交回结果。model 可填 flash_lite|flash|pro。装法见 config/snippets/antigravity.md。",
     "mode": "bridge",
-    "model": "flash"
+    "model": "flash",
+    "capabilities": {
+      "network": true,
+      "notes": "未核实：能力取决于 Antigravity 桌面版里的对话环境"
+    },
+    "models": [
+      "flash_lite",
+      "flash",
+      "pro"
+    ]
   }
 }

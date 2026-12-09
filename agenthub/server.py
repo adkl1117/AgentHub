@@ -8,6 +8,9 @@ import argparse
 import asyncio
 import json
 import os
+import re
+import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -20,12 +23,16 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from mcp.server.mcpserver import MCPServer
 
 from .automation import HTTP_SOURCES, OUTCOMES, Automation
-from .config import Settings, load_agents
+from .config import REPO_ROOT, Settings, load_agents
 from .limits import Limits
-from .runner import RunResult, run_agent
+from . import runner
+from .runner import RunResult, can_resume, run_agent, utf8_env
+from . import __version__
+from .instance import AlreadyRunning, acquire_lock, bind_socket, port_in_use
 from .store import Store
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+NO_CACHE = {"Cache-Control": "no-store"}  # 页面更新后浏览器不要用旧缓存（嵌入的 iframe 不随 Ctrl+F5 刷新）
 
 INSTRUCTIONS = (
     "AgentHub：多 agent 传话与调用。先 hub_register 拿 agent_id；状态变化用 hub_status；"
@@ -103,6 +110,52 @@ def normalize_model(model: str) -> str:
     return m
 
 
+CANCELLED = object()   # 唤醒阻塞在 hub_ask 里的子 agent，告诉它调用被取消
+WRITE_NOTICE = {"allow": "已允许写入", "readonly": "改为只读运行", "deny": "被拒绝",
+                "timeout": "超时未批"}
+TEXT_EXTS = {".md", ".txt", ".py", ".m", ".json", ".csv", ".yaml", ".yml", ".toml", ".html", ".js", ".ts"}
+RESUME_SEP = "--- 上级答复后续跑 ---"
+INTERRUPT_MSG = "服务重启，调用中断（子 agent 可能仍在运行，可用 hub_done 交回）"
+
+
+def _norm(p: str) -> str:
+    """规范化成绝对路径（Windows 下大小写不敏感）。"""
+    return os.path.normcase(os.path.abspath(p))
+
+
+def _under(child: str, parent: str) -> bool:
+    """child 是否等于 parent 或在它之下（用 commonpath，D:\\proj 不会匹配 D:\\proj2）。"""
+    try:
+        return os.path.commonpath([child, parent]) == parent
+    except ValueError:   # 不同盘符
+        return False
+
+
+def _git_state(cwd: str) -> tuple[str, set[str]] | None:
+    """(仓库根目录, 当前有改动/未跟踪的文件集合)；不是 git 仓库或失败返回 None。"""
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True,
+                             text=True, encoding="utf-8", errors="replace", timeout=5)
+        if top.returncode != 0:
+            return None
+        p = subprocess.run(["git", "-c", "core.quotepath=off", "status", "--porcelain", "-z", "-uall"],
+                           cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    ents, files, i = p.stdout.split("\0"), set(), 0
+    while i < len(ents):
+        e = ents[i]; i += 1
+        if len(e) < 4:
+            continue
+        files.add(e[3:])
+        if e[0] in "RC":   # 重命名/复制后面跟着原路径
+            i += 1
+    return top.stdout.strip(), files
+
+
 def _clip(text: str, n: int) -> str:
     text = (text or "").strip()
     return text if len(text) <= n else text[: n - 1] + "…"
@@ -117,7 +170,10 @@ class Hub:
         self.sem = asyncio.Semaphore(settings.max_concurrent)
         self.events: dict[str, asyncio.Event] = {}
         self.tasks: set[asyncio.Task] = set()
+        # 全局开关：设了 AGENTHUB_ALLOW_WRITE=1 就不再逐个询问
         self.allow_write = os.environ.get("AGENTHUB_ALLOW_WRITE") == "1"
+        # 等用户在控制台授权写权限的请求（只在内存里，任务正文不落库）
+        self.write_requests: dict[str, dict] = {}
         self.quota = Quota()
         self.limits = Limits(state_file=settings.data_dir / "limits.json")
         self.auto = Automation(self, rules)
@@ -126,8 +182,78 @@ class Hub:
         self.bridge_jobs: dict[str, list[dict]] = {}
         self.bridge_seen: dict[str, float] = {}
         self.bridge_events: dict[str, dict] = {}
+        self.started_at = time.time()
+        # 子 agent 在 hub_ask(wait_sec>0) 里阻塞等上级答复：call_id -> Future（答复内容）
+        self.ask_futures: dict[str, asyncio.Future] = {}
+        self.ask_waiting: set[str] = set()   # 正有人阻塞等答复的 call_id
+        self.procs = runner.PROCS            # 正在跑的命令行子进程（键是子 agent id）
+        self.running_cli: set[str] = set()   # 命令行子进程这一轮还没结束的 call_id
+        self.recover_after_restart()
+        self._last_expire = 0.0
+        self.expire_stale()
+
+    def expire_stale(self) -> int:
+        self._last_expire = time.time()
+        return self.store.expire_stale(self.s.stale_agent_hours)
+
+    def _maybe_expire(self) -> None:
+        """懒检查：列 agent / 刷新控制台时顺带做，最多每 30 秒一次。"""
+        if time.time() - self._last_expire > 30:
+            self.expire_stale()
 
     BRIDGE_ONLINE_SEC = 60
+    WRITE_ASK_SEC = 30 * 60   # 写权限请求等用户决定的最长时间
+    WRITE_ACTIONS = {"allow": "允许写入", "allow_grant": "允许写入并授权", "readonly": "只读运行",
+                     "deny": "拒绝"}
+
+    def recover_after_restart(self) -> None:
+        """启动时处理上次没跑完的调用：标成 interrupted，子 agent 记为 failed。"""
+        for c in self.store.interrupt_running(INTERRUPT_MSG):
+            self.store.set_status(c["callee_id"], "failed", note="服务重启中断", summary=INTERRUPT_MSG)
+        self._expire_waiting()  # waiting_for_parent 的调用重启后保留（会话 id 在库里，仍可 resume）
+
+    def _expire_waiting(self) -> None:
+        """等上级答复超过 parent_wait_hours 的调用标为失败（懒检查，查询/续跑/刷新时顺带做）。"""
+        limit = self.s.parent_wait_hours * 3600
+        for c in self.store.waiting_calls():
+            if time.time() - (c.get("asked_at") or c["started_at"]) <= limit:
+                continue
+            why = f"上级超过 {self.s.parent_wait_hours:g} 小时没有答复"
+            self._finish_call(c["id"], "failed", why, why, c["tokens"])
+            self.store.set_status(c["callee_id"], "failed", note=why, summary=why)
+            caller = self.store.agent(c["caller_id"])
+            if caller and caller["status"] == "waiting":
+                self.store.set_status(c["caller_id"], "working", note="")
+            self.ask_futures.pop(c["id"], None)
+            ev = self.events.get(c["id"])
+            if ev:
+                ev.set()
+
+    def _finish_call(self, call_id: str, status: str, summary: str, output: str,
+                     tokens: int | None = None) -> None:
+        """统一收尾：写库，再把完整输出落到文件。写文件失败不影响调用结果。"""
+        viol = json.loads((self.store.call(call_id) or {}).get("scope_violations") or "[]")
+        if viol and status != "cancelled":
+            summary += f"\n⚠ 越界改动：{len(viol)} 个文件"
+        enc = json.loads((self.store.call(call_id) or {}).get("encoding_issues") or "[]")
+        if enc and status != "cancelled":
+            summary += f"\n⚠ 编码可疑：{len(enc)} 个文件"
+        self.store.finish_call(call_id, status, summary, output, tokens)
+        try:
+            c = self.store.call(call_id) or {}
+            path = self.s.data_dir / "calls" / f"{call_id}.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fmt = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else "-"
+            head = (f"- call_id: {call_id}\n- 平台: {c.get('platform')}\n"
+                    f"- 职责: {c.get('responsibility')}\n- 状态: {status}\n"
+                    f"- 开始: {fmt(c.get('started_at'))}\n- 结束: {fmt(c.get('ended_at'))}\n"
+                    f"- tokens: {tokens if tokens is not None else '-'}\n"
+                    f"- 模型: {c.get('model') or '-'}（{c.get('model_source') or '-'}）"
+                    f"{' 强度 ' + c['effort'] if c.get('effort') else ''}\n\n---\n\n")
+            path.write_text(head + (output or ""), encoding="utf-8")
+            self.store.set_output_path(call_id, str(path))
+        except Exception:
+            pass  # 落盘失败不能让调用失败，库里仍有输出
 
     def bridge_online(self, platform: str) -> bool:
         return time.time() - self.bridge_seen.get(platform, 0) < self.BRIDGE_ONLINE_SEC
@@ -160,7 +286,9 @@ class Hub:
                  agent_id: str | None = None) -> dict:
         if agent_id and self.store.agent(agent_id):
             a = self.store.agent(agent_id)
-            self.store.set_status(agent_id, "working", responsibility=responsibility)
+            # 过期的 agent 用旧 id 再登记，恢复为 working
+            self.store.set_status(agent_id, "working", responsibility=responsibility,
+                                  note="" if a["status"] == "expired" else None)
             return {"agent_id": agent_id, "role": a["role"], "parent_id": a["parent_id"]}
         a = self.store.register(platform, _clip(responsibility, 200), role=role, agent_id=agent_id)
         return {"agent_id": a["id"], "role": a["role"], "parent_id": None}
@@ -194,31 +322,250 @@ class Hub:
                               "at": time.strftime("%H:%M:%S", time.localtime(m["at"]))}
                              for m in msgs]}
 
-    def list_agents(self, active_only: bool = True) -> dict:
-        rows = self.store.agents(active_only=active_only)
-        return {"agents": [{"id": a["id"], "platform": a["platform"], "role": a["role"],
+    @staticmethod
+    def _as_bool(v: Any, default: bool = True) -> bool:
+        if isinstance(v, str):
+            s = v.strip().lower()
+            if s in ("false", "0", "no", "off", ""):
+                return False
+            if s in ("true", "1", "yes", "on"):
+                return True
+            return default
+        return default if v is None else bool(v)
+
+    def list_agents(self, active_only: bool | str | None = True) -> dict:
+        self._maybe_expire()
+        # 非活动列表只给最近 50 条（rows 按开始时间新到旧），字段已精简
+        rows = self.store.agents(active_only=self._as_bool(active_only))
+        return {"hub": {"pid": os.getpid(), "code_dir": str(REPO_ROOT), "db": str(self.s.db_path),
+                        "agents_file": str(self.s.agents_file)},
+                "agents": [{"id": a["id"], "platform": a["platform"], "role": a["role"],
                             "responsibility": a["responsibility"], "status": a["status"],
                             "parent": a["parent_id"], "note": a["note"]} for a in rows[:50]],
+                "platforms": {p: {**(sp.get("capabilities") or {}),
+                                  **({"models": sp["models"]} if sp.get("models") else {}),
+                                  **{k: sp[k] for k in ("default_model", "default_effort") if sp.get(k)},
+                                  **({"online": self.bridge_online(p)} if sp.get("mode") == "bridge" else {})}
+                              for p, sp in self.specs.items()},
                 "callable_platforms": sorted(p for p in self.specs
                                              if self.specs[p].get("mode") != "bridge"
                                              or self.bridge_online(p))}
 
+    @staticmethod
+    def _resolve_paths(cwd: str, write_paths: list[str] | None) -> list[str]:
+        """写入范围：相对 cwd 或绝对路径，不给就是整个 cwd。"""
+        ps = [str(p) for p in (write_paths or []) if str(p).strip()]
+        return [_norm(os.path.join(cwd, p)) for p in ps] or [_norm(cwd)]
+
+    def _scope_conflict(self, paths: list[str]) -> str | None:
+        """和进行中调用的写入范围重叠（相同或互为祖先）就返回错误文字。"""
+        for c in self.store.active_scopes():
+            for theirs in json.loads(c["write_paths"] or "[]"):
+                for mine in paths:
+                    if _under(mine, theirs) or _under(theirs, mine):
+                        return (f"写入范围与 {c['id']}（{c['platform']}、{c['responsibility']}）冲突："
+                                f"{theirs}，请等它结束或缩小范围")
+        return None
+
+    def _match_grant(self, platform: str, paths: list[str]) -> str | None:
+        for g in self.store.grants():
+            if g["platform"] in ("*", platform) and all(_under(p, g["path"]) for p in paths):
+                return g["id"]
+        return None
+
+    @staticmethod
+    def _path_options(cwd: str) -> list[str]:
+        """授权范围可选：cwd 以及最多两级父目录。"""
+        out, p = [_norm(cwd)], _norm(cwd)
+        for _ in range(2):
+            up = os.path.dirname(p)
+            if up == p:
+                break
+            out.append(up); p = up
+        return out
+
+    def add_grant(self, platform: str, path: str, hours: float, created_by: str = "console") -> dict:
+        """只能由控制台/HTTP 接口调用，没有对应的 MCP 工具：agent 不能给自己授权。"""
+        if platform != "*" and platform not in self.specs:
+            return {"error": f"未知平台 {platform}"}
+        if not path or not os.path.isabs(path):
+            return {"error": "path 必须是绝对路径"}
+        try:
+            hours = float(hours)
+        except (TypeError, ValueError):
+            return {"error": "hours 必须是数字"}
+        if not 0 < hours <= 168:
+            return {"error": "hours 要在 0 到 168 之间"}
+        gid = self.store.add_grant(platform, _norm(path), time.time() + hours * 3600, created_by)
+        return {"ok": True, "id": gid}
+
+    def revoke_grant(self, grant_id: str) -> dict:
+        if not self.store.revoke_grant(grant_id):
+            return {"error": "授权不存在或已失效"}
+        return {"ok": True}
+
+    async def preflight(self, platform: str, cwd: str, check: str = "") -> dict:
+        """预检平台环境。check 为空：直接运行 agents.json 里该平台的 preflight 命令；
+        check 非空：用该平台自己的只读启动方式（同样的沙箱）派一个极短任务去跑这条命令。"""
+        spec = self.specs.get(platform)
+        if not spec:
+            return {"error": f"未知平台 {platform}，可选 {sorted(self.specs)}"}
+        if not os.path.isdir(cwd):
+            return {"error": f"cwd 不存在：{cwd}"}
+        pf = spec.get("preflight") or {}
+        if not check and not pf.get("cmd"):
+            return {"ok": None, "capabilities": spec.get("capabilities") or {}, "note": "未配置预检"}
+        if check and spec.get("mode") == "bridge":
+            return {"error": f"{platform} 是桥接平台，不支持自定义 check"}
+        self.store.log_comm("agenthub", platform, "preflight", len(check))
+        t0 = time.monotonic()
+        timeout = pf.get("timeout_sec") or (120 if check else 60)
+        if check:
+            prompt = f"只运行下面这条命令，并按格式回复：第一行 EXIT_CODE: <退出码>，后面是最后 20 行输出。\n命令：{check}"
+            res = await asyncio.to_thread(run_agent, spec, prompt, cwd, False, timeout,
+                                          {"AGENTHUB_PREFLIGHT": "1"})
+            m = re.search(r"EXIT_CODE:\s*(-?\d+)", res.output or "")
+            code = int(m.group(1)) if m else None
+            r = {"ok": res.status == "done" and code == 0, "output": (res.output or "")[-1000:]}
+            if code is not None:
+                r["exit_code"] = code
+        else:
+            r = await asyncio.to_thread(self._run_preflight, pf, cwd)
+        r["duration_sec"] = int(time.monotonic() - t0)
+        return r
+
+    @staticmethod
+    def _run_preflight(pf: dict, cwd: str) -> dict:
+        try:
+            cmd = list(pf["cmd"])
+            cmd[0] = runner._resolve(cmd[0])
+            p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=pf.get("timeout_sec") or 60,
+                               env={**os.environ, **utf8_env()})
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "output": "预检超时"}
+        except OSError as e:
+            return {"ok": False, "output": f"无法运行预检命令：{e}"}
+        out = ((p.stdout or "") + (p.stderr or "")).strip()
+        ok = p.returncode == 0 and (not pf.get("expect") or bool(re.search(pf["expect"], out)))
+        return {"ok": ok, "exit_code": p.returncode, "output": out[-1000:]}
+
+    def _notify(self, to_id: str, text: str) -> None:
+        self.store.send("agenthub", to_id, text)   # 系统消息，发件人不是真实 agent
+
+    async def _scope_check(self, call_id: str, cwd: str, before: tuple | None) -> tuple[str, list[str]] | None:
+        """结束时对比 git 状态：新出现的改动文件不在写入范围内就记为越界（不回滚）。"""
+        c = self.store.call(call_id) or {}
+        paths = json.loads(c.get("write_paths") or "[]")
+        if not paths:
+            return None
+        if before is None:
+            self.store.update_call(call_id, scope_check="skipped(非 git 仓库)")
+            return None
+        now = await asyncio.to_thread(_git_state, cwd)
+        if now is None:
+            return None
+        root, after = now
+        bad = sorted(f for f in after - before[1]
+                     if not any(_under(_norm(os.path.join(root, f)), p) for p in paths))
+        old = json.loads(c.get("scope_violations") or "[]")
+        new = [f for f in bad if f not in old]
+        self.store.update_call(call_id, scope_check="violations" if old or bad else "ok",
+                               scope_violations=json.dumps(old + new, ensure_ascii=False))
+        if new:
+            self._notify(c["caller_id"], f"{call_id} 越界改动 {len(new)} 个文件（不在写入范围内）："
+                         + "、".join(new[:5]) + ("…" if len(new) > 5 else ""))
+        return root, sorted(after - before[1])
+
+    async def _encoding_check(self, call_id: str, changed: tuple[str, list[str]] | None, output: str) -> None:
+        """交付检查：新改动的文本文件和子进程输出里有没有疑似乱码（只提示，不改文件）。"""
+        issues: list[dict] = []
+        if "\ufffd" in (output or ""):
+            issues.append({"file": "(输出)", "problem": "子进程输出含替换字符，可能是控制台代码页问题"})
+        if changed:
+            root, files = changed
+            todo = [f for f in files if os.path.splitext(f)[1].lower() in TEXT_EXTS][:50]
+            for f in todo:
+                p = await asyncio.to_thread(self._file_problem, os.path.join(root, f))
+                if p:
+                    issues.append({"file": f, "problem": p})
+        if not issues:
+            return
+        c = self.store.call(call_id) or {}
+        old = json.loads(c.get("encoding_issues") or "[]")
+        new = [i for i in issues if i not in old]
+        self.store.update_call(call_id, encoding_issues=json.dumps(old + new, ensure_ascii=False))
+        if new:
+            self._notify(c["caller_id"], f"{call_id} 编码可疑 {len(new)} 处："
+                         + "、".join(i["file"] for i in new[:5]) + ("…" if len(new) > 5 else ""))
+
+    @staticmethod
+    def _file_problem(path: str) -> str | None:
+        try:
+            if os.path.getsize(path) >= 2 * 1024 * 1024:
+                return None
+            raw = open(path, "rb").read()
+        except OSError:
+            return None
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return "不是合法 UTF-8（可能是 GBK 等其它编码）"
+        if "\ufffd" in text:
+            return "含替换字符 U+FFFD，中文可能已损坏"
+        if re.search(r"\?{2,}", text) and not re.search(r"[\u4e00-\u9fff]", text):
+            return "出现连续的 ?? 且没有中文，疑似中文被转成问号（启发式）"
+        return None
+
+    def _call_extras(self, c: dict) -> dict:
+        r: dict[str, Any] = {}
+        if c.get("model"):
+            r["model"] = c["model"]
+            r["model_source"] = c.get("model_source") or "default"
+        if c.get("effort"):
+            r["effort"] = c["effort"]
+        enc = json.loads(c.get("encoding_issues") or "[]")
+        if enc:
+            r["encoding_issues"] = enc[:20]
+        viol = json.loads(c.get("scope_violations") or "[]")
+        if viol:
+            r["scope_violations"] = viol[:20]
+        if c.get("scope_check") and c["scope_check"] != "ok":
+            r["scope_check"] = c["scope_check"]
+        return r
+
     async def call(self, caller_id: str, platform: str, responsibility: str, task: str,
                    cwd: str, write: bool = False, timeout_min: int | None = None,
-                   grant_write: bool = False, model: str = "") -> dict:
-        """grant_write 只由自动化中台按规则传入（规则 mode=pr，且 cwd 是工单的 worktree）；
-        MCP 的 hub_call 仍然只认全局开关 AGENTHUB_ALLOW_WRITE。"""
+                   grant_write: bool = False, model: str = "",
+                   write_paths: list[str] | None = None, effort: str = "",
+                   requires: list[str] | None = None) -> dict:
+        """grant_write 只由自动化中台按规则传入（规则 mode=pr，且 cwd 是工单的 worktree）。
+        其它 write=True 的调用：开了全局开关 AGENTHUB_ALLOW_WRITE 就直接写；否则先挂在控制台
+        「待你决定」里，等用户对这一个请求选 允许写入 / 只读运行 / 拒绝。"""
         caller = self.store.agent(caller_id)
         if not caller:
             return {"error": f"未知 caller_id {caller_id}，先 hub_register"}
         if platform not in self.specs:
             return {"error": f"未知平台 {platform}，可选 {sorted(self.specs)}"}
+        caps = self.specs[platform].get("capabilities") or {}
+        for need in requires or []:
+            if caps.get(need) is False:   # 只拦明确为 false 的，没声明就放行
+                return {"error": f"{platform} 不支持 {need}（原因：{caps.get('notes') or '平台能力声明'}），"
+                                 "请换平台或先 hub_preflight 确认"}
         if caller["depth"] + 1 > self.s.max_depth:
             return {"error": f"调用层数超过 {self.s.max_depth}，请自己完成或交回上级"}
         if not os.path.isdir(cwd):
             return {"error": f"cwd 不存在：{cwd}"}
-        if write and not (self.allow_write or grant_write):
-            return {"error": "AgentHub 默认不允许子 agent 写文件；需要时由用户设置 AGENTHUB_ALLOW_WRITE=1"}
+        paths: list[str] = []
+        if write:
+            paths = self._resolve_paths(cwd, write_paths)
+            clash = self._scope_conflict(paths)
+            if clash:
+                return {"error": clash}
+        ask = write and not (self.allow_write or grant_write)
+        grant_id = self._match_grant(platform, [_norm(cwd)] + paths) if ask else None
+        if grant_id:
+            ask = False   # 命中控制台给的授权：直接写，只在 write_decision 里留痕
         bridged = self.specs[platform].get("mode") == "bridge"
         if bridged and not self.bridge_online(platform):
             return {"error": f"{platform} 的桥接不在线：请先打开 {platform} 并启用 AgentHub 桥接"
@@ -227,50 +574,293 @@ class Hub:
                                   parent_id=caller_id, status="waiting")
         call_id = self.store.start_call(caller_id, sub["id"], platform, sub["responsibility"])
         self.store.set_status(caller_id, "waiting", note=f"等待 {sub['id']}")
+        self.store.update_call(call_id, cwd=cwd)
+        if write:
+            self.store.update_call(call_id, write_paths=json.dumps(paths, ensure_ascii=False))
+            if grant_id:
+                self.store.update_call(call_id, write_decision=f"grant:{grant_id}")
         self.events[call_id] = asyncio.Event()
+        if not bridged:
+            self.running_cli.add(call_id)   # 子进程还没真正启动前就算"这一轮在跑"
         timeout_s = 60 * (timeout_min or self.s.default_timeout_min)
-        model = normalize_model(model)
-        if bridged:
-            coro = self._run_bridge(call_id, sub["id"], caller_id, platform, task, cwd,
-                                    write, timeout_s, model)
+        model = normalize_model(model) if bridged else (model or "").strip()   # 档位别名只对桥接平台有意义
+        effort = (effort or "").strip()
+        asked_model = bool(model)
+        if not bridged:   # 命令行平台：没指定就用 agents.json 的 default_model/default_effort（真的传给 CLI）
+            model = model or str(self.specs[platform].get("default_model") or "").strip()
+            effort = effort or str(self.specs[platform].get("default_effort") or "").strip()
+        self.store.update_call(call_id, model_req=model, effort=effort,
+                               model=model or self.specs[platform].get("model", ""),
+                               model_source="requested" if asked_model else "default")
+        job = (call_id, sub["id"], caller_id, platform, task, cwd, timeout_s, model)
+        if ask:
+            self.write_requests[call_id] = {
+                "call_id": call_id, "sub_agent_id": sub["id"], "caller_id": caller_id,
+                "caller_platform": caller["platform"], "caller_resp": caller["responsibility"],
+                "platform": platform, "responsibility": sub["responsibility"],
+                "task": _clip(task, 2000), "cwd": cwd, "model": model, "write_paths": paths,
+                "path_options": self._path_options(cwd),
+                "asked_at": time.time(), "expires_at": time.time() + self.WRITE_ASK_SEC,
+                "decision": "", "event": asyncio.Event()}
+            self.store.set_status(sub["id"], "waiting", note="等待你授权写权限")
+            coro = self._ask_write(job)
         else:
-            coro = self._run(call_id, sub["id"], caller_id, platform, task, cwd, write, timeout_s)
+            coro = self._start(job, write)
         t = asyncio.create_task(coro)
         self.tasks.add(t)
         t.add_done_callback(self.tasks.discard)
+        if ask:
+            return {"call_id": call_id, "sub_agent_id": sub["id"], "write": "pending",
+                    "note": "写权限要等用户在 AgentHub 控制台批准；用 hub_result 等结果即可，"
+                            "用户也可能改成只读运行或拒绝"}
         return {"call_id": call_id, "sub_agent_id": sub["id"]}
 
-    def _sub_prompt(self, sub_id: str, caller_id: str, platform: str, task: str) -> str:
+    def _start(self, job: tuple, write: bool):
+        call_id, sub_id, caller_id, platform, task, cwd, timeout_s, model = job
+        if self.specs[platform].get("mode") == "bridge":
+            return self._run_bridge(call_id, sub_id, caller_id, platform, task, cwd,
+                                    write, timeout_s, model)
+        return self._run(call_id, sub_id, caller_id, platform, task, cwd, write, timeout_s)
+
+    async def ask(self, agent_id: str, question: str, wait_sec: int = 0) -> dict:
+        """子 agent 向上级提问。wait_sec=0：登记问题后让子 agent 结束本轮，等上级 hub_continue；
+        wait_sec>0：在这里阻塞等答复（能长时间阻塞的平台用）。"""
+        question = (question or "").strip()
+        if not question:
+            return {"error": "question 不能为空"}
+        if len(question) > self.s.max_message_chars:
+            return {"error": f"问题超过 {self.s.max_message_chars} 字，请精简到只问要上级决定的点"}
+        if not self.store.agent(agent_id):
+            return {"error": f"未知 agent_id {agent_id}"}
+        c = self.store.active_call_of(agent_id)
+        if not c:
+            return {"error": "你没有进行中的调用，不需要 hub_ask；可直接 hub_send 或 hub_done"}
+        call_id = c["id"]
+        if c["status"] == "running" or c["question"] != question:   # 同一个问题重复问不重复通知
+            self.store.update_call(call_id, status="waiting_for_parent", question=question,
+                                   asked_at=time.time())
+            self.store.set_status(agent_id, "waiting", note="等上级答复")
+            self.ask_futures.pop(call_id, None)
+            ev = self.events.get(call_id)
+            if ev:
+                ev.set()   # 让在 hub_result 里等的上级马上返回
+        if wait_sec <= 0:
+            return {"ok": True, "note": "问题已交给上级。现在结束本轮，把进度写进笔记；"
+                                        "上级答复后会用原会话唤醒你继续"}
+        fut = self.ask_futures.get(call_id)
+        if fut is None or fut.done():
+            fut = self.ask_futures[call_id] = asyncio.get_running_loop().create_future()
+        self.ask_waiting.add(call_id)
+        try:
+            reply = await asyncio.wait_for(asyncio.shield(fut), timeout=min(wait_sec, 300))
+        except asyncio.TimeoutError:
+            return {"reply": None, "note": "上级还没答复，可再调 hub_ask 同样问题继续等，或结束本轮"}
+        finally:
+            self.ask_waiting.discard(call_id)
+        self.ask_futures.pop(call_id, None)
+        if reply is CANCELLED:
+            return {"reply": None, "cancelled": True}
+        return {"reply": reply}
+
+    async def continue_call(self, caller_id: str, call_id: str, reply: str) -> dict:
+        """上级答复子 agent 的提问：优先交给正在阻塞等的子 agent，其次用会话续跑，最后走信箱。"""
+        self._expire_waiting()
+        c = self.store.call(call_id)
+        if not c:
+            return {"error": f"未知 call_id {call_id}"}
+        if c["caller_id"] != caller_id:
+            return {"error": "只有发起这个调用的上级才能答复"}
+        if c["status"] != "waiting_for_parent":
+            return {"error": f"这个调用现在是 {c['status']}，不是 waiting_for_parent，不需要答复"}
+        reply = (reply or "").strip()
+        if not reply:
+            return {"error": "reply 不能为空"}
+        if len(reply) > self.s.max_message_chars:
+            return {"error": f"答复超过 {self.s.max_message_chars} 字，请只写结论"}
+        sub_id, platform = c["callee_id"], c["platform"]
+        spec = self.specs.get(platform) or {}
+        fut = self.ask_futures.get(call_id)
+        live = call_id in self.ask_waiting and fut is not None and not fut.done()
+        resume = (not live and c.get("session_id") and spec.get("mode") != "bridge"
+                  and can_resume(spec) and c.get("cwd") and os.path.isdir(c["cwd"]))
+        if not live and not resume and call_id in self.running_cli:
+            return {"error": "子 agent 这一轮还没结束，几秒后再 hub_continue"}
+        self.store.update_call(call_id, status="running", question=None, asked_at=None)
+        self.store.set_status(sub_id, "working", note="上级已答复")
+        self.store.set_status(caller_id, "waiting", note=f"等待 {sub_id}")
+        ev = self.events.get(call_id)
+        if ev:
+            ev.clear()
+        else:
+            self.events[call_id] = asyncio.Event()
+        if live:
+            fut.set_result(reply)
+            return {"ok": True, "call_id": call_id, "mode": "live"}
+        self.ask_futures.pop(call_id, None)
+        if resume:
+            prompt = f"[AgentHub] 上级答复：{reply}\n继续完成原任务，结束前 hub_done。"
+            t = asyncio.create_task(self._run(
+                call_id, sub_id, caller_id, platform, prompt, c["cwd"], bool(c.get("write_flag")),
+                c.get("timeout_s") or 60 * self.s.default_timeout_min,
+                resume_session=c["session_id"]))
+            self.tasks.add(t)
+            t.add_done_callback(self.tasks.discard)
+            return {"ok": True, "call_id": call_id, "mode": "resume"}
+        self.store.send(caller_id, sub_id, reply)
+        return {"ok": True, "call_id": call_id, "mode": "inbox", "delivered": "inbox",
+                "note": "子 agent 需自己 hub_inbox 取答复"}
+
+    async def _ask_write(self, job: tuple) -> None:
+        """等用户对这一个请求做决定，再按决定启动（或直接结束）。"""
+        call_id, sub_id, caller_id, platform, task, cwd, timeout_s, model = job
+        req = self.write_requests[call_id]
+        try:
+            await asyncio.wait_for(req["event"].wait(), timeout=self.WRITE_ASK_SEC)
+        except asyncio.TimeoutError:
+            req["decision"] = "timeout"
+        finally:
+            self.write_requests.pop(call_id, None)
+        decision = req["decision"]
+        if decision == "cancel":   # 已被 cancel 收尾
+            return
+        self.store.update_call(call_id, write_decision=decision)
+        notice = f"{call_id} 写权限：{WRITE_NOTICE[decision]}"
+        self.store.send("agenthub", caller_id, notice)   # 系统消息，发件人不是真实 agent
+        if decision == "allow":
+            self.store.set_status(sub_id, "waiting", note="你已允许写入")
+            await self._start(job, True)
+            return
+        if decision == "readonly":
+            self.store.update_call(call_id, write_paths=None)   # 只读运行不占写入范围
+            self.store.set_status(sub_id, "waiting", note="你选择了只读运行")
+            task = ("（用户没有授予写权限，这次只读运行：不要修改任何文件，"
+                    "需要改的地方写成具体建议交回。）\n" + task)
+            await self._start((call_id, sub_id, caller_id, platform, task, cwd, timeout_s, model),
+                              False)
+            return
+        why = ("用户拒绝了写权限，子 agent 没有启动" if decision == "deny"
+               else f"等了 {self.WRITE_ASK_SEC // 60} 分钟没人授权写权限，子 agent 没有启动")
+        try:
+            self.running_cli.discard(call_id)
+            self._finish_call(call_id, "failed", why, why, None)
+            self.store.set_status(sub_id, "failed", note=why, summary=why)
+            caller = self.store.agent(caller_id)
+            if caller and caller["status"] == "waiting":
+                self.store.set_status(caller_id, "working", note="")
+        finally:
+            ev = self.events.get(call_id)
+            if ev:
+                ev.set()
+
+    def decide_write(self, call_id: str, action: str, hours: Any = None, path: str = "",
+                     scope: int = 0) -> dict:
+        """控制台对某个请求的写权限做决定：allow | readonly | deny。"""
+        if action not in self.WRITE_ACTIONS:
+            return {"error": f"action 只能是 {'|'.join(self.WRITE_ACTIONS)}"}
+        req = self.write_requests.get(call_id)
+        if not req or req["decision"]:
+            return {"error": "这个请求已经处理过或已过期"}
+        out: dict[str, Any] = {}
+        if action == "allow_grant":
+            # 允许，并在 hours 小时内放行同平台在 path（默认请求的 cwd，scope 选上 1/2 级）下的写入
+            try:
+                idx = int(scope or 0)
+            except (TypeError, ValueError):
+                return {"error": "scope 要是 0、1 或 2"}
+            opts = req["path_options"]
+            gpath = _norm(path) if path else opts[min(max(idx, 0), len(opts) - 1)]
+            if not all(_under(p, gpath) for p in [_norm(req["cwd"])] + req["write_paths"]):
+                return {"error": "授权目录必须包含这次请求的工作目录和写入范围"}
+            g = self.add_grant(req["platform"], gpath, hours if hours is not None else 1)
+            if "error" in g:
+                return g
+            out = {"grant_id": g["id"], "grant_path": gpath}
+            action = "allow"
+            req["grant_id"] = g["id"]
+            decision_text = self.WRITE_ACTIONS["allow_grant"]
+        else:
+            decision_text = self.WRITE_ACTIONS[action]
+        req["decision"] = action
+        req["event"].set()
+        return {"ok": True, "call_id": call_id, "decision": decision_text, **out}
+
+    def write_pending(self) -> list[dict]:
+        return [{k: v for k, v in r.items() if k != "event"}
+                for r in sorted(self.write_requests.values(), key=lambda r: r["asked_at"])
+                if not r["decision"]]
+
+    def _sub_prompt(self, sub_id: str, caller_id: str, platform: str, task: str,
+                    write_paths: list[str] | None = None) -> str:
         a = self.store.agent(sub_id)
+        scope = (f"只允许修改：{'、'.join(write_paths)}，越界会被平台记录并报告给上级。\n"
+                 + "在 PowerShell 里写文件用 -Encoding utf8（或 [IO.File]::WriteAllText 指定 UTF8），"
+                   "不要用 > 重定向写中文。\n" if write_paths else "")
         return (
             f"[AgentHub] 你是子 agent，agent_id={sub_id}，平台={platform}，上级={caller_id}。\n"
             f"职责：{a['responsibility'] if a else ''}\n"
             "按 agenthub-protocol skill 工作：自己的过程记录写到 .agenthub/notes/<agent_id>.md；"
-            "需要问上级用 hub_send(to_id='parent')；结束前调用 hub_done(agent_id, summary<=500字)。"
-            "最终回复只写结论和产出文件路径。\n\n任务：\n" + task
+            "一般的话用 hub_send(to_id='parent')；结束前调用 hub_done(agent_id, summary<=500字)。"
+            "需要上级确认/审核时用 hub_ask(agent_id, question)，别用 hub_send 后空等；"
+            "命令行下 hub_ask 后直接结束本轮，上级答复后会唤醒你继续。"
+            "最终回复只写结论和产出文件路径。\n" + scope + "\n任务：\n" + task
         )
 
     async def _run(self, call_id: str, sub_id: str, caller_id: str, platform: str, task: str,
-                   cwd: str, write: bool, timeout_s: float) -> None:
+                   cwd: str, write: bool, timeout_s: float,
+                   resume_session: str | None = None) -> None:
+        """跑一轮命令行子 agent。resume_session 不为空时是续跑，task 就是给它的完整提示。"""
+        self.running_cli.add(call_id)
         try:
+            if (self.store.call(call_id) or {}).get("status") == "cancelled":
+                return   # 还没启动就被取消了
+            self.store.update_call(call_id, cwd=cwd, write_flag=int(write), timeout_s=timeout_s)
             async with self.sem:
+                if (self.store.call(call_id) or {}).get("status") == "cancelled":
+                    return
                 self.store.set_status(sub_id, "working", note="运行中")
-                prompt = self._sub_prompt(sub_id, caller_id, platform, task)
+                paths = json.loads((self.store.call(call_id) or {}).get("write_paths") or "[]") if write else []
+                before = await asyncio.to_thread(_git_state, cwd) if paths else None
+                prompt = task if resume_session else self._sub_prompt(sub_id, caller_id, platform,
+                                                                      task, paths)
+                c0 = self.store.call(call_id) or {}
+                kw = {k: v for k, v in (("resume_session_id", resume_session), ("model", c0.get("model_req")),
+                                        ("effort", c0.get("effort"))) if v}
                 try:
                     res = await asyncio.to_thread(
                         run_agent, self.specs[platform], prompt, cwd, write, timeout_s,
-                        {"AGENTHUB_AGENT_ID": sub_id, "AGENTHUB_PARENT_ID": caller_id})
+                        {"AGENTHUB_AGENT_ID": sub_id, "AGENTHUB_PARENT_ID": caller_id}, **kw)
                 except Exception as e:  # 防止后台任务静默失败
                     res = RunResult("failed", f"AgentHub 内部错误：{e}")
+            c = self.store.call(call_id) or {}
+            if c.get("status") == "cancelled":
+                return   # 已被取消，收尾由 cancel 做过了，这里只清理
+            changed = await self._scope_check(call_id, cwd, before)
+            await self._encoding_check(call_id, changed, res.output)
+            if res.model:
+                self.store.update_call(call_id, model=res.model, model_source="reported")
+            prev = c.get("tokens")   # 续跑时 token 累加，不覆盖
+            tokens = res.tokens if prev is None else (prev + (res.tokens or 0))
+            output = res.output
+            if resume_session and c.get("output"):   # 续跑：保留提问那轮的输出，完整过程都在
+                output = f"{c['output']}\n\n{RESUME_SEP}\n\n{res.output}"
+            sub_done = (self.store.agent(sub_id) or {}).get("status") == "done"
+            if c.get("status") == "waiting_for_parent" and res.status == "done" and not sub_done:
+                # 子 agent 提问后正常结束本轮：不收尾，留着会话 id 等上级 hub_continue
+                # （若它提问后没停、继续干完并 hub_done，就按正常完成收尾）
+                self.store.update_call(call_id, session_id=res.session_id or c.get("session_id"),
+                                       output=output, tokens=tokens)
+                self.store.set_status(sub_id, "waiting", note="等上级答复")
+                return
             sub = self.store.agent(sub_id) or {}
             summary = sub.get("summary") or _clip(res.output, self.s.max_summary_chars)
-            self.store.finish_call(call_id, res.status, summary, res.output, res.tokens)
+            self._finish_call(call_id, res.status, summary, output, tokens)
             self.store.set_status(sub_id, "done" if res.status == "done" else "failed",
                                   note=res.status, summary=summary)
             caller = self.store.agent(caller_id)
             if caller and caller["status"] == "waiting":
                 self.store.set_status(caller_id, "working", note="")
         finally:
+            self.running_cli.discard(call_id)
             ev = self.events.get(call_id)
             if ev:
                 ev.set()
@@ -280,7 +870,9 @@ class Hub:
                           model: str = "") -> None:
         """不占并发名额（对方自己跑），只排队并等子 agent 的 hub_done。"""
         spec = self.specs[platform]
-        prompt = self._sub_prompt(sub_id, caller_id, platform, task) + (
+        paths = json.loads((self.store.call(call_id) or {}).get("write_paths") or "[]") if write else []
+        before = await asyncio.to_thread(_git_state, cwd) if paths else None
+        prompt = self._sub_prompt(sub_id, caller_id, platform, task, paths) + (
             f"\n\n工作目录：{cwd}（用绝对路径读文件）。"
             + ("可以修改工作目录里的文件。" if write else "只读：不要修改任何文件。")
             + "完成后务必先调用 agenthub 的 hub_done 交回结论，否则上级拿不到结果。")
@@ -293,7 +885,14 @@ class Hub:
         try:
             while time.monotonic() < deadline:
                 await asyncio.sleep(1)
+                cur = self.store.call(call_id) or {}
+                if cur.get("status") not in ("running", "waiting_for_parent"):
+                    return   # 已被别处收尾（例如等上级答复超时）
                 sub = self.store.agent(sub_id) or {}
+                if cur["status"] == "waiting_for_parent" and sub.get("status") != "done":
+                    deadline += 1      # 等上级答复期间不计超时（上限由 parent_wait_hours 管）
+                    grace_until = None
+                    continue
                 if sub.get("status") == "done":
                     status, output = "done", sub.get("summary") or ""
                     break
@@ -312,7 +911,9 @@ class Hub:
                 q = self.bridge_jobs.get(platform) or []
                 self.bridge_jobs[platform] = [j for j in q if j["call_id"] != call_id]
             summary = _clip(output, self.s.max_summary_chars)
-            self.store.finish_call(call_id, status, summary, output, None)
+            changed = await self._scope_check(call_id, cwd, before)
+            await self._encoding_check(call_id, changed, output)
+            self._finish_call(call_id, status, summary, output, (self.store.call(call_id) or {}).get("tokens"))
             self.store.set_status(sub_id, "done" if status == "done" else "failed",
                                   note=status, summary=summary)
             caller = self.store.agent(caller_id)
@@ -325,23 +926,159 @@ class Hub:
                 ev.set()
 
     async def result(self, call_id: str, wait_sec: int = 0) -> dict:
+        self._expire_waiting()
         c = self.store.call(call_id)
         if not c:
             return {"error": f"未知 call_id {call_id}"}
         if c["status"] == "running" and wait_sec > 0 and call_id in self.events:
-            try:
-                await asyncio.wait_for(self.events[call_id].wait(), timeout=min(wait_sec, 300))
-            except asyncio.TimeoutError:
-                pass
-            c = self.store.call(call_id)
+            deadline = time.monotonic() + min(wait_sec, 300)
+            while c["status"] == "running":
+                left = deadline - time.monotonic()
+                ev = self.events.get(call_id)
+                if left <= 0 or ev is None:
+                    break
+                ev.clear()   # clear 和读状态之间没有 await，不会漏掉通知
+                c = self.store.call(call_id)
+                if c["status"] != "running":
+                    break
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=left)
+                except asyncio.TimeoutError:
+                    pass
+                c = self.store.call(call_id)
+        elapsed = int(time.time() - c["started_at"])
+        if c["status"] == "waiting_for_parent":
+            return {"status": "waiting_for_parent", "question": c["question"],
+                    "sub_agent_id": c["callee_id"], "elapsed_sec": elapsed,
+                    "hint": "用 hub_continue(caller_id, call_id, reply) 答复",
+                    **await self._progress(c)}
         if c["status"] == "running":
-            return {"status": "running", "sub_agent_id": c["callee_id"]}
+            r = {"status": "running", "sub_agent_id": c["callee_id"], "elapsed_sec": elapsed,
+                 **await self._progress(c)}
+            if call_id in self.write_requests:
+                r["write"] = "pending"
+                r["note"] = "还在等用户在控制台授权写权限"
+            return r
         self.events.pop(call_id, None)
         out = self.store.take_output(call_id)
-        return {"status": c["status"], "summary": c["summary"],
-                "output": out if out is not None else "(已取过，只保留摘要)"}
+        r = {"status": c["status"], "summary": c["summary"],
+             "output": out if out is not None else "(已取过，完整输出见 output_path)",
+             "duration_sec": int((c["ended_at"] or c["started_at"]) - c["started_at"]),
+             "tokens": c["tokens"]}
+        if c.get("output_path"):
+            r["output_path"] = c["output_path"]
+        if c.get("write_decision"):
+            r["write_decision"] = c["write_decision"]
+        r.update(self._call_extras(c))
+        spec = self.specs.get(c["platform"]) or {}
+        if spec.get("mode") != "bridge":
+            ign = [n for n, k, a in (("effort", "effort", "effort_args"), ("model", "model_req", "model_args"))
+                   if c.get(k) and not spec.get(a)]
+            if ign:
+                r["note"] = "该平台忽略 " + "、".join(ign)
+        return r
 
-    def done(self, agent_id: str, summary: str, outcome: str = "") -> dict:
+    @staticmethod
+    def _git_changes(cwd: str) -> list[str] | None:
+        try:
+            p = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if p.returncode != 0:
+            return None
+        return [ln[3:] for ln in p.stdout.splitlines() if len(ln) > 3][:20]
+
+    async def _progress(self, c: dict) -> dict:
+        """运行中/等答复时附带的进度：心跳、最近备注、改动文件。"""
+        r: dict[str, Any] = {}
+        a = self.store.agent(c["callee_id"])
+        if a:
+            r["heartbeat_sec"] = int(time.time() - a["last_seen"])
+            r["note"] = a["note"]
+        if c.get("write_decision"):
+            r["write_decision"] = c["write_decision"]
+        r.update(self._call_extras(c))
+        if c.get("cwd") and os.path.isdir(c["cwd"]):
+            files = await asyncio.to_thread(self._git_changes, c["cwd"])
+            if files:
+                r["changed_files"] = files
+        return r
+
+    def cancel(self, caller_id: str | None, call_id: str, reason: str = "") -> dict:
+        """取消一个进行中的调用。caller_id=None 表示控制台取消（不校验调用方）。"""
+        c = self.store.call(call_id)
+        if not c:
+            return {"error": f"未知 call_id {call_id}"}
+        if caller_id is not None and c["caller_id"] != caller_id:
+            return {"error": "只有发起这个调用的上级才能取消"}
+        if c["status"] not in ("running", "waiting_for_parent"):
+            return {"error": f"这个调用已结束（{c['status']}），无需取消"}
+        who = "上级" if caller_id is not None else "控制台"
+        why = f"已被取消：{_clip(reason, 200) or '无原因'}（{who}）"
+        sub_id, platform = c["callee_id"], c["platform"]
+        self._finish_call(call_id, "cancelled", why, why, c["tokens"])   # 先改状态，_run 收尾时就不会覆盖
+        req = self.write_requests.pop(call_id, None)
+        if req:
+            req["decision"] = "cancel"
+            req["event"].set()
+        fut = self.ask_futures.pop(call_id, None)
+        if fut and not fut.done():
+            fut.set_result(CANCELLED)
+        q = self.bridge_jobs.get(platform)
+        if q:
+            self.bridge_jobs[platform] = [j for j in q if j["call_id"] != call_id]
+        proc = self.procs.get(sub_id)
+        if proc:
+            runner._kill_tree(proc)
+        self.running_cli.discard(call_id)
+        self.store.set_status(sub_id, "failed", note="已取消", summary=why)
+        caller = self.store.agent(c["caller_id"])
+        if caller and caller["status"] == "waiting":
+            self.store.set_status(c["caller_id"], "working", note="")
+        ev = self.events.get(call_id)
+        if ev:
+            ev.set()
+        return {"ok": True, "call_id": call_id, "status": "cancelled"}
+
+    def calls_brief(self, caller_id: str = "", status: str = "", limit: int = 20) -> dict:
+        self._expire_waiting()
+        statuses = ("running", "waiting_for_parent") if status == "active" else ((status,) if status else ())
+        now = time.time()
+        out = []
+        for c in self.store.calls_list(caller_id, statuses, max(1, min(limit, 100))):
+            a = self.store.agent(c["callee_id"]) or {}
+            st = c["started_at"]
+            r = {"call_id": c["id"], "platform": c["platform"], "responsibility": c["responsibility"],
+                 "status": c["status"], "sub_agent_id": c["callee_id"],
+                 "started_at": time.strftime("%H:%M:%S" if time.strftime("%Y%m%d", time.localtime(st))
+                                             == time.strftime("%Y%m%d") else "%m-%d %H:%M",
+                                             time.localtime(st)),
+                 "tokens": c["tokens"]}
+            if c["ended_at"]:
+                r["duration_sec"] = int(c["ended_at"] - st)
+            else:
+                r["elapsed_sec"] = int(now - st)
+                if a:
+                    r["last_activity"] = int(now - a["last_seen"])
+            if c["id"] in self.write_requests:
+                r["write"] = "pending"
+            if c["write_decision"]:
+                r["write_decision"] = c["write_decision"]
+            r.update(self._call_extras(c))
+            if c["status"] == "waiting_for_parent":
+                r["question"] = _clip(c["question"] or "", 100)
+            out.append(r)
+        return {"calls": out}
+
+    def costs(self, days: Any = 7) -> dict:
+        try:
+            d = float(days)
+        except (TypeError, ValueError):
+            d = 7.0
+        return self.store.costs(min(max(d, 0.01), 3650))
+
+    def done(self, agent_id: str, summary: str, outcome: str = "", tokens: int | None = None) -> dict:
         if not self.store.agent(agent_id):
             return {"error": f"未知 agent_id {agent_id}"}
         outcome = (outcome or "").strip().lower()
@@ -349,11 +1086,36 @@ class Hub:
             return {"error": f"outcome 只能是 {'|'.join(OUTCOMES)}"}
         if outcome:
             self.store.set_outcome(agent_id, outcome)
-        self.store.set_status(agent_id, "done", summary=_clip(summary, self.s.max_summary_chars))
+        summary = _clip(summary, self.s.max_summary_chars)
+        pending = self.store.active_call_of(agent_id)
+        if pending and tokens is not None and pending["id"] not in self.running_cli:
+            # 自报 token（给拿不到用量的桥接平台用）；命令行子进程的用量由平台自己解析，不接受自报
+            try:
+                t = int(tokens)
+            except (TypeError, ValueError):
+                return {"error": "tokens 必须是整数"}
+            if t < 0:
+                return {"error": "tokens 不能为负"}
+            self.store.update_call(pending["id"], tokens=t, tokens_source="self_reported")
+            pending = {**pending, "tokens": t}
+        if pending and pending["status"] == "waiting_for_parent":
+            # 提问后没等答复就干完了：调用改回 running，让收尾正常进行；
+            # 子进程已经退出（没人收尾）的话直接按完成收掉
+            self.ask_futures.pop(pending["id"], None)
+            if pending["id"] in self.running_cli or self.specs.get(pending["platform"], {}).get("mode") == "bridge":
+                self.store.update_call(pending["id"], status="running", question=None, asked_at=None)
+            else:
+                self._finish_call(pending["id"], "done", summary, summary, pending["tokens"])
+        self.store.set_status(agent_id, "done", summary=summary)
+        late = self.store.interrupted_call_of(agent_id)  # 重启中断后迟到的交回
+        if late:
+            self._finish_call(late["id"], "done", summary, summary, late["tokens"])
         return {"ok": True}
 
     # ---------- 前端用 ----------
     def snapshot(self) -> dict[str, Any]:
+        self._expire_waiting()
+        self._maybe_expire()
         agents = self.store.agents(active_only=False)
         now = time.time()
         midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
@@ -377,6 +1139,9 @@ class Hub:
             "projects": sorted(self.auto.projects),
             "project_state": self.auto.projects_state(),
             "ops": self.store.ops(20),
+            "write_requests": self.write_pending(),
+            "grants": self.store.grants(),
+            "write_default": "allow" if self.allow_write else "ask",
             "bridges": {p: {"online": self.bridge_online(p),
                             "last_seen": self.bridge_seen.get(p),
                             "queued": len(self.bridge_jobs.get(p) or [])}
@@ -387,7 +1152,8 @@ class Hub:
 def build_server(hub: Hub) -> MCPServer:
     mcp = MCPServer(name="agenthub", instructions=INSTRUCTIONS)
 
-    @mcp.tool(description="登记自己，返回 agent_id。role=main|sub；子 agent 用任务里给的 agent_id。")
+    @mcp.tool(description="登记自己，返回 agent_id。role=main|sub；子 agent 用任务里给的 agent_id。"
+                          "服务重启后可带旧 agent_id 再登记，沿用原身份（库里没有也会按该 id 新建）。")
     def hub_register(platform: str, responsibility: str, role: str = "main",
                      agent_id: str | None = None) -> dict:
         return hub.register(platform, responsibility, role, agent_id)
@@ -406,25 +1172,65 @@ def build_server(hub: Hub) -> MCPServer:
         return hub.inbox(agent_id)
 
     @mcp.tool(description="列出在岗 agent 及其职责，和可调用的平台。")
-    def hub_agents(active_only: bool = True) -> dict:
+    def hub_agents(active_only: bool | str | None = True) -> dict:
         return hub.list_agents(active_only)
 
     @mcp.tool(description="派一个子 agent 干活，立刻返回 call_id。platform 见 hub_agents。"
                           "task 要自带完整上下文，cwd 为工作目录。之后用 hub_result 取结果。"
-                          "model 目前只对 antigravity 生效：flash_lite|flash|pro 或具体模型 id，留空用默认。")
+                          "model/effort（low|medium|high|xhigh）按平台配置生效：antigravity 用 flash_lite|flash|pro 或具体模型 id，"
+                          "命令行平台传给 CLI，不支持的会在结果 note 里说明；留空用 agents.json 的 default_model/default_effort（codex 默认 gpt-6.2-sol + high）。"
+                          "requires=['matlab','network'] 等：平台明确不支持就直接报错。"
+                          "write=true 时，若用户没开全局写权限，会先等用户在控制台批准这一个请求"
+                          "（可能被改成只读或拒绝），照常用 hub_result 等结果。"
+                          "write=true 时用 write_paths 写明可改的文件/目录（相对 cwd 或绝对路径，缺省为整个 cwd）；"
+                          "和进行中调用的写入范围重叠会被拒绝，越界改动会被记录并通知你。")
     async def hub_call(caller_id: str, platform: str, responsibility: str, task: str, cwd: str,
-                       write: bool = False, timeout_min: int = 10, model: str = "") -> dict:
+                       write: bool = False, timeout_min: int = 10, model: str = "",
+                       write_paths: list[str] | None = None, effort: str = "",
+                       requires: list[str] | None = None) -> dict:
         return await hub.call(caller_id, platform, responsibility, task, cwd, write, timeout_min,
-                              model=model)
+                              model=model, write_paths=write_paths, effort=effort, requires=requires)
 
-    @mcp.tool(description="查子 agent 结果；wait_sec>0 时最多等这么久（建议 50）。完整输出只返回一次。")
+    @mcp.tool(description="预检平台环境：check 留空跑平台配置的预检；check=一条命令则在该平台同样的只读沙箱里试跑它。"
+                          "返回 ok/exit_code/output。派活前不确定能力（matlab、网络等）时用。")
+    async def hub_preflight(platform: str, cwd: str, check: str = "") -> dict:
+        return await hub.preflight(platform, cwd, check)
+
+    @mcp.tool(description="查子 agent 结果；wait_sec>0 时最多等这么久（建议 50）。"
+                          "完整输出只内联返回一次，之后看返回的 output_path 文件。"
+                          "返回 waiting_for_parent 表示子 agent 在提问，用 hub_continue 答复。")
     async def hub_result(call_id: str, wait_sec: int = 0) -> dict:
         return await hub.result(call_id, wait_sec)
 
+    @mcp.tool(description="子 agent 需要上级确认/审核时提问（<=2000字）。wait_sec=0（命令行推荐）："
+                          "登记后结束本轮，上级 hub_continue 后会用原会话唤醒你；wait_sec>0：阻塞等答复（最多300秒）。")
+    async def hub_ask(agent_id: str, question: str, wait_sec: int = 0) -> dict:
+        return await hub.ask(agent_id, question, wait_sec)
+
+    @mcp.tool(description="上级答复子 agent 的提问（hub_result 返回 waiting_for_parent 时用）。"
+                          "子 agent 带着原上下文继续，之后照常 hub_result 等结果。")
+    async def hub_continue(caller_id: str, call_id: str, reply: str) -> dict:
+        return await hub.continue_call(caller_id, call_id, reply)
+
+    @mcp.tool(description="取消自己发起的调用（杀掉子进程/撤销排队或审批）。只有该调用的发起者能取消。")
+    def hub_cancel(caller_id: str, call_id: str, reason: str = "") -> dict:
+        return hub.cancel(caller_id, call_id, reason)
+
+    @mcp.tool(description="列出调用（默认最近 20 条）。status 可过滤：active|running|waiting_for_parent|done|failed|cancelled…；"
+                          "caller_id 留空列全部。")
+    def hub_calls(caller_id: str = "", status: str = "", limit: int = 20) -> dict:
+        return hub.calls_brief(caller_id, status, limit)
+
     @mcp.tool(description="子 agent 完成时调用：summary 写完成了什么、产出在哪（<=500字）。"
-                          "自动化工单要传 outcome：ok|need_code|need_human|failed，审查传 pass|changes。")
-    def hub_done(agent_id: str, summary: str, outcome: str = "") -> dict:
-        return hub.done(agent_id, summary, outcome)
+                          "自动化工单要传 outcome：ok|need_code|need_human|failed，审查传 pass|changes。"
+                          "tokens（可选，整数）：拿得到自己用量时自报，仅对没有用量数据的桥接平台生效。")
+    def hub_done(agent_id: str, summary: str, outcome: str = "", tokens: int | None = None) -> dict:
+        return hub.done(agent_id, summary, outcome, tokens)
+
+    @mcp.tool(description="按平台、平台+模型汇总近 days 天（默认 7）终态调用的成本：调用数、成败、tokens 总和/平均、"
+                          "平均/总耗时；拿不到 tokens 的调用单独计数。")
+    def hub_costs(days: int = 7) -> dict:
+        return hub.costs(days)
 
     @mcp.tool(description="向自动化中台报告一个需要处理的问题（巡检发现的报错、告警等），"
                           "中台会去重、匹配规则、排队派单。kind 如 bug|alert|issue；body<=8000字。")
@@ -437,11 +1243,11 @@ def build_server(hub: Hub) -> MCPServer:
 
     @mcp.custom_route("/", methods=["GET"], include_in_schema=False)
     async def app_shell(request: Request) -> Response:
-        return FileResponse(WEB_DIR / "app.html")
+        return FileResponse(WEB_DIR / "app.html", headers=NO_CACHE)
 
     @mcp.custom_route("/console", methods=["GET"], include_in_schema=False)
     async def index(request: Request) -> Response:
-        return FileResponse(WEB_DIR / "index.html")
+        return FileResponse(WEB_DIR / "index.html", headers=NO_CACHE)
 
     @mcp.custom_route("/play/{project}/{path:path}", methods=["GET"], include_in_schema=False)
     async def play(request: Request) -> Response:
@@ -450,13 +1256,28 @@ def build_server(hub: Hub) -> MCPServer:
             return JSONResponse({"error": "not found"}, status_code=404)
         return FileResponse(f, headers={"Cache-Control": "no-store"})
 
+    @mcp.custom_route("/static/i18n.js", methods=["GET"], include_in_schema=False)
+    async def i18n_js(request: Request):
+        return FileResponse(WEB_DIR / "i18n.js", media_type="application/javascript", headers=NO_CACHE)
+
     @mcp.custom_route("/flow", methods=["GET"], include_in_schema=False)
     async def flow_page(request: Request) -> Response:
-        return FileResponse(WEB_DIR / "flow.html")
+        return FileResponse(WEB_DIR / "flow.html", headers=NO_CACHE)
 
     @mcp.custom_route("/api/flows", methods=["GET"], include_in_schema=False)
     async def flows(request: Request) -> Response:
         return JSONResponse(hub.auto.flows())
+
+    @mcp.custom_route("/api/health", methods=["GET"], include_in_schema=False)
+    async def health(request: Request) -> Response:
+        return JSONResponse({"ok": True, "pid": os.getpid(), "python": sys.executable,
+                             "code_dir": str(REPO_ROOT), "db": str(hub.s.db_path),
+                             "port": hub.s.port, "started_at": hub.started_at,
+                             "version": __version__})
+
+    @mcp.custom_route("/api/costs", methods=["GET"], include_in_schema=False)
+    async def costs(request: Request) -> Response:
+        return JSONResponse(hub.costs(request.query_params.get("days", "7")))
 
     @mcp.custom_route("/api/state", methods=["GET"], include_in_schema=False)
     async def state(request: Request) -> Response:
@@ -535,6 +1356,37 @@ def build_server(hub: Hub) -> MCPServer:
         return _reply(hub.auto.decide(request.path_params["trace_id"], str(body.get("action") or ""),
                                       str(body.get("note") or "")))
 
+    @mcp.custom_route("/api/calls/{call_id}/write", methods=["POST"], include_in_schema=False)
+    async def call_write(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(hub.decide_write(request.path_params["call_id"], str(body.get("action") or ""),
+                                       body.get("hours"), str(body.get("path") or ""),
+                                       body.get("scope") or 0))
+
+    @mcp.custom_route("/api/grants", methods=["POST"], include_in_schema=False)
+    async def grant_add(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(hub.add_grant(str(body.get("platform") or ""), str(body.get("path") or ""),
+                                    body.get("hours")))
+
+    @mcp.custom_route("/api/grants/{grant_id}/revoke", methods=["POST"], include_in_schema=False)
+    async def grant_revoke(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(hub.revoke_grant(request.path_params["grant_id"]))
+
+    @mcp.custom_route("/api/calls/{call_id}/cancel", methods=["POST"], include_in_schema=False)
+    async def call_cancel(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(hub.cancel(None, request.path_params["call_id"], str(body.get("reason") or "")))
+
     @mcp.custom_route("/api/projects/{name}/release", methods=["POST"], include_in_schema=False)
     async def project_release(request: Request) -> Response:
         body = await _json_body(request)
@@ -575,7 +1427,8 @@ def build_server(hub: Hub) -> MCPServer:
 
 def build_app(hub: Hub):
     mcp = build_server(hub)
-    app = mcp.streamable_http_app(host=hub.s.host)
+    # 无状态模式：服务重启后，旧客户端带着过期的 Mcp-Session-Id 也不会 404
+    app = mcp.streamable_http_app(host=hub.s.host, stateless_http=True)
     token = hub.s.token
 
     async def guarded(scope, receive, send):
@@ -611,12 +1464,29 @@ def main() -> None:
     if args.port:
         s.port = args.port
     s.log_dir.mkdir(parents=True, exist_ok=True)
+    # 先拿单实例锁，再查端口，最后用独占 socket 启动（避开 Windows 上 SO_REUSEADDR 的端口共享）
+    try:
+        lock = acquire_lock(s.data_dir, s.port)  # noqa: F841  持有到进程退出
+    except AlreadyRunning as e:
+        i = e.info
+        port = i.get("port") or s.port
+        sys.exit(f"AgentHub 已经在运行：pid={i.get('pid', '?')}，python={i.get('python', '?')}，"
+                 f"代码目录={i.get('code_dir', '?')}，端口={port}；"
+                 f"请先关掉它，或直接访问 http://{s.host}:{port}/")
+    if port_in_use(s.host, s.port):
+        sys.exit(f"端口 {s.port} 已被别的程序占用；可用 netstat -ano | findstr :{s.port} 查 pid，"
+                 "或用 --port 换一个端口")
+    try:
+        sock = bind_socket(s.host, s.port)
+    except OSError as e:
+        sys.exit(str(e))
     hub = Hub(s)
     print(f"AgentHub 已启动：MCP http://{s.host}:{s.port}/mcp  前端 http://{s.host}:{s.port}/")
-    print(f"数据库：{s.db_path}")
+    print(f"数据库：{s.db_path}  pid={os.getpid()}  代码目录={REPO_ROOT}")
     hub.limits.start()
     hub.quota.start()
-    uvicorn.run(build_app(hub), host=s.host, port=s.port, log_level="warning")
+    config = uvicorn.Config(build_app(hub), host=s.host, port=s.port, log_level="warning")
+    uvicorn.Server(config).run(sockets=[sock])
 
 
 if __name__ == "__main__":

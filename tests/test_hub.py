@@ -66,7 +66,6 @@ def test_failure_and_depth_and_write_guard(hub, tmp_path):
         r = await hub.call(main, "fake", "会失败", "FAIL", str(tmp_path))
         res = await hub.result(r["call_id"], wait_sec=20)
         assert res["status"] == "failed"
-        assert "error" in await hub.call(main, "fake", "x", "y", str(tmp_path), write=True)
         assert "error" in await hub.call(main, "nope", "x", "y", str(tmp_path))
         assert "error" in await hub.call(main, "fake", "x", "y", str(tmp_path / "missing"))
         # 深度：main(0) -> s1(1) -> s2(2) -> 拒绝

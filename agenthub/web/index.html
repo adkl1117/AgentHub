@@ -38,8 +38,8 @@
   .mono { font-family: Consolas, monospace; font-size: 12px; }
   .empty { color: var(--muted); padding: 10px 0; }
   .tag { font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; }
-  .st-working, .st-running { color: var(--ok); } .st-waiting { color: var(--warn); }
-  .st-idle, .st-done { color: var(--muted); } .st-failed, .st-timeout { color: var(--bad); }
+  .st-working, .st-running { color: var(--ok); } .st-waiting, .st-waiting_for_parent { color: var(--warn); }
+  .st-idle, .st-done, .st-cancelled, .st-expired { color: var(--muted); } .st-failed, .st-timeout, .st-interrupted { color: var(--bad); }
   .c-claude { --pc: var(--claude); } .c-codex { --pc: var(--codex); }
   .c-codex-deepseek { --pc: var(--deepseek); } .c-antigravity { --pc: var(--antigravity); }
   .avatar { width: 34px; height: 34px; border-radius: 50%; flex: none; display: grid; place-items: center;
@@ -185,6 +185,21 @@
   .mini b { color: var(--ok); font-weight: 600; } .mini.closed b { color: var(--muted); }
   .projs td .btn2 + .btn2 { margin-left: 6px; }
   .btn2.arm { border-color: var(--bad); color: var(--bad); }
+  /* 写权限请求 */
+  .wcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; margin: 10px 0 4px; }
+  .card.w { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); border-left-color: var(--bad);
+            background: color-mix(in srgb, var(--bad) 4%, var(--panel)); }
+  .card.w .who { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; margin: 4px 0; }
+  .card.w .who b { color: var(--pc); }
+  .card.w dl { display: grid; grid-template-columns: 58px 1fr; gap: 2px 8px; margin: 6px 0; font-size: 13px; }
+  .card.w dt { color: var(--muted); } .card.w dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .card.w .task { white-space: pre-wrap; max-height: 110px; overflow: auto; background: var(--panel);
+                  border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+  .card.w .acts button.allow { background: var(--bad); border-color: var(--bad); color: #fff; }
+  html[lang=en] .card.w dl { grid-template-columns: 88px 1fr; }
+  html[lang=en] h2 .mono { font-family: inherit; font-weight: 400; }
+  .wpolicy { font-size: 12px; color: var(--muted); }
+  .wpolicy b { color: var(--ink); }
   .opmsg { font-size: 12px; margin-top: 6px; white-space: pre-wrap; }
   body.embed header { display: none; }
   body.embed .stats, body.embed .limits { padding-top: 14px; }
@@ -197,7 +212,9 @@
 <header>
   <h1>AgentHub 控制台</h1>
   <span id="live" class="live">实时</span>
+  <span id="inst" style="font-size:11px;color:var(--muted,#888)"></span>
   <a href="/" style="margin-left:auto;font-size:13px;color:var(--deepseek)">打开带侧边栏的界面 →</a>
+  <button class="btn2" data-lang-btn translate="no">English</button>
 </header>
 <div class="stats" id="stats" data-view="agents"></div>
 <div class="limits" id="limits" data-view="agents"></div>
@@ -205,6 +222,14 @@
   <section class="wide" id="decide-sec" data-view="decide">
     <div class="decide-head"><h2 style="margin:0">待你决定 <span class="mono">（你的决定会记进工单，然后送回队列继续）</span></h2>
       <span class="sp"></span><button class="btn2" id="notify">开启桌面提醒</button></div>
+    <div class="wpolicy" id="wpolicy"></div>
+    <div id="wcards" class="wcards"></div>
+    <div class="wpolicy" id="grants" style="margin-top:6px"></div>
+    <form class="wpolicy" id="grantform" style="margin:4px 0 8px">手动授权：
+      <input id="gp" placeholder="平台（* 为全部）" size="12" value="*">
+      <input id="gd" placeholder="绝对路径，例如 D:\proj" size="28">
+      <select id="gh"><option value="1">1 小时</option><option value="4">4 小时</option><option value="8">8 小时</option><option value="24">24 小时</option></select>
+      <button class="btn2" type="submit">新增授权</button> <span id="gmsg"></span></form>
     <div id="cards" class="cards" style="margin-top:10px"></div>
     <div class="minis" id="minis"></div>
   </section>
@@ -238,12 +263,17 @@
     <div id="chat" class="chat"></div>
   </section>
   <section class="wide" data-view="agents">
+    <h2>成本对比（近 7 天） <span class="mono">（只算已结束的调用；「无数据」= 拿不到 token 的调用数，「自报」= 子 agent 自己报的）</span></h2>
+    <div id="costs"></div>
+  </section>
+  <section class="wide" data-view="agents">
     <h2>已完成的调用
       <span class="filter"><input id="q" placeholder="按职责/平台/agent 过滤"></span>
     </h2>
     <div id="calls"></div>
   </section>
 </main>
+<script src="/static/i18n.js"></script>
 <script>
 // 嵌在左侧边栏界面里时：只显示一个视图（?embed=1&view=decide|tickets|agents|release）
 (() => {
@@ -257,7 +287,7 @@ const PNAME = { "claude": "Claude Code", "codex": "Codex", "codex-deepseek": "Co
                 "antigravity": "Antigravity", "agenthub": "AgentHub" };
 const PINIT = { "claude": "C", "codex": "X", "codex-deepseek": "D", "antigravity": "A", "agenthub": "H" };
 const SNAME = { working: "工作中", waiting: "等待中", idle: "空闲", done: "已完成", failed: "失败",
-                running: "运行中", timeout: "超时", queued: "排队中", need_human: "待你决定", closed: "已关闭",
+                running: "运行中", cancelled: "已取消", waiting_for_parent: "等上级答复", interrupted: "重启中断", expired: "已过期", timeout: "超时", queued: "排队中", need_human: "待你决定", closed: "已关闭",
                 branch: "建分支", commit: "已提交", no_change: "无新改动", fail: "未通过", pass: "通过", changes: "要修改",
                 send_back: "退回", retry: "重派", dedup: "重复", skip: "跳过", merged: "已合并", reverted: "已撤销",
                 merge: "批准合并", fix: "退回修改", rereview: "换人重审", switch: "换人重试", code: "转为改代码",
@@ -268,9 +298,9 @@ const KIND = { issue: "意见", bug: "报错", change: "改代码", patrol: "巡
 const SRC = { manual: "手工", script: "脚本", agent: "agent 上报", schedule: "定时" };
 const STEPK = { event: "事件", run: "派单", commit: "提交", check: "检查", review: "审查", state: "状态", decision: "你的决定" };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const t = ts => ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "";
-const hm = ts => ts ? new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "";
-const day = ts => new Date(ts * 1000).toLocaleDateString("zh-CN");
+const t = ts => ts ? new Date(ts * 1000).toLocaleString(I18N.loc, { hour12: false }) : "";
+const hm = ts => ts ? new Date(ts * 1000).toLocaleTimeString(I18N.loc, { hour12: false }) : "";
+const day = ts => new Date(ts * 1000).toLocaleDateString(I18N.loc);
 const dur = (a, b) => { if (!a) return ""; const s = Math.max(0, Math.round((b || Date.now() / 1000) - a));
   return s < 60 ? s + " 秒" : s < 3600 ? Math.floor(s / 60) + " 分 " + (s % 60) + " 秒" : (s / 3600).toFixed(1) + " 小时"; };
 const pname = p => PNAME[p] || p;
@@ -292,8 +322,8 @@ function renderChain(s, A) {
   const roots = active.filter(a => !a.parent_id || !ids.has(a.parent_id));
   const region = a => `<div class="region c-${esc(a.platform)} ${a.status === "waiting" ? "waiting" : ""}">
       <div class="label"><b>${esc(pname(a.platform))}</b>${a.role === "main" ? `<span class="crown">主控</span>` : ""}${tag(a.status)}</div>
-      <div class="resp">${esc(a.responsibility)}</div>
-      <div class="meta mono">${esc(a.id)} · 已 ${dur(a.started_at, s.now)}${a.note ? " · " + esc(a.note) : ""}</div>
+      <div class="resp" translate="no">${esc(a.platform === "agenthub" ? I18N.t(a.responsibility) : a.responsibility)}</div>
+      <div class="meta mono"><span translate="no">${esc(a.id)}</span> · 已 ${dur(a.started_at, s.now)}${a.note ? ` · ${esc(a.note)}` : ""}</div>
       ${(kids[a.id] || []).map(region).join("")}
     </div>`;
   document.getElementById("chain").innerHTML = roots.length ? roots.map(region).join("")
@@ -302,23 +332,23 @@ function renderChain(s, A) {
 
 function renderChat(s, A) {
   const roots = [...new Set(s.comms.map(c => rootOf(c.from_id, A)))].filter(id => A[id]);
-  document.getElementById("chips").innerHTML = [["", "全部"]].concat(roots.map(id => [id, `${pname(A[id].platform)} 的团队 · ${A[id].responsibility.slice(0, 12)}`]))
-    .map(([id, l]) => `<button class="chip ${team === id ? "on" : ""}" data-team="${esc(id)}">${esc(l)}</button>`).join("");
+  document.getElementById("chips").innerHTML = [["", "全部"]].concat(roots.map(id => [id, `${esc(pname(A[id].platform))} 的团队 · <span translate="no">${esc(A[id].platform === "agenthub" ? I18N.t(A[id].responsibility) : A[id].responsibility.slice(0, 12))}</span>`]))
+    .map(([id, l]) => `<button class="chip ${team === id ? "on" : ""}" data-team="${esc(id)}">${id ? l : esc(l)}</button>`).join("");
   const rows = s.comms.slice().reverse().filter(c => !team || rootOf(c.from_id, A) === team);
   const el = document.getElementById("chat");
   const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
   let lastDay = "";
   el.innerHTML = rows.length ? rows.map(c => {
-    const f = A[c.from_id] || { platform: "", id: c.from_id }, to = A[c.to_id] || { platform: "", id: c.to_id };
+    const f = A[c.from_id] || { platform: c.from_id === "agenthub" ? "agenthub" : "", id: c.from_id }, to = A[c.to_id] || { platform: "", id: c.to_id };
     const dir = isAncestor(c.from_id, c.to_id, A) ? "down" : isAncestor(c.to_id, c.from_id, A) ? "up" : "peer";
     const dl = { down: "▼ 下达", up: "▲ 汇报", peer: "↔ 平级" }[dir];
     let text;
-    if (c.kind === "call") text = `<span class="k">派活：</span>${esc(c.responsibility || "")}`;
-    else if (c.kind === "result") text = `<span class="k">交回结果</span> ${tag(c.call_status || "done")}<br>${esc(c.summary || "")}`;
-    else text = `<span class="k">传话</span> <span class="hint">· ${c.chars} 字 · 内容已由对方读取，平台不留存</span>`;
+    if (c.kind === "call") text = `<span class="k">派活：</span><span translate="no">${esc(c.responsibility || "")}</span>`;
+    else if (c.kind === "result") text = `<span class="k">交回结果</span> ${tag(c.call_status || "done")}<br><span translate="no">${esc(c.summary || "")}</span>`;
+    else text = `<span class="k">传话</span> <span class="hint">· ${I18N.t(c.chars + " 字")} · ${I18N.t("内容已由对方读取，平台不留存")}</span>`;
     const d = day(c.at), sep = d !== lastDay ? `<div class="daysep">${d}</div>` : ""; lastDay = d;
     return `${sep}<div class="msg ${dir === "up" ? "up" : dir} c-${esc(f.platform)}">${avatar(f)}
-      <div class="body"><div class="head"><b>${esc(pname(f.platform) || f.id)}</b><span class="mono">${esc(f.id)}</span>
+      <div class="body"><div class="head"><b>${esc(pname(f.platform) || f.id)}</b><span class="mono" translate="no">${esc(f.id)}</span>
         <span class="dir ${dir}">${dl}</span><span>→ ${esc(pname(to.platform) || to.id)}</span><span class="mono">${hm(c.at)}</span></div>
         <div class="bubble">${text}</div></div></div>`;
   }).join("") : `<div class="empty">还没有沟通记录</div>`;
@@ -351,7 +381,7 @@ function donut(tk) {
 
 function untilStr(ts, now) {
   if (!ts) return ""; const m = Math.max(0, Math.round((ts - now) / 60));
-  return m < 60 ? `${m} 分钟后重置` : m < 1440 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分后重置` : `${new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 重置`;
+  return m < 60 ? `${m} 分钟后重置` : m < 1440 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分后重置` : `${new Date(ts * 1000).toLocaleString(I18N.loc, { hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 重置`;
 }
 function renderLimits(s) {
   const L = s.limits || {};
@@ -389,32 +419,72 @@ function renderLimits(s) {
     card("claude", "Claude Code 限额") + card("codex", "Codex 限额") + deepseek + card("antigravity", "Antigravity 限额");
 }
 
-let openTrace = "", projKey = "", cardKey = "", seen = null;
+let openTrace = "", projKey = "", cardKey = null, seen = null, wKey = null, wSeen = null;
+function left(ts, now) { const m = Math.max(0, Math.ceil((ts - now) / 60)); return `${m} 分钟内不决定就自动取消`; }
+function renderWrites(s) {
+  const W = s.write_requests || [];
+  document.getElementById("wpolicy").innerHTML = s.write_default === "allow"
+    ? `写权限：<b>全局已开</b>（启动时设了 AGENTHUB_ALLOW_WRITE=1），子 agent 要写文件时不再逐个问你。`
+    : `写权限：<b>逐个请求问你</b>。子 agent 默认只读；主 agent 要求写文件时，请求会出现在这里，由你对这一次单独决定。`;
+  const gl = s.grants || [];
+  document.getElementById("grants").innerHTML = gl.length ? "写入授权：" + gl.map(g =>
+    `<span class="mini">${g.platform === "*" ? "所有平台" : esc(pname(g.platform))} · <span class="mono" translate="no">${esc(g.path)}</span> · 剩 ${Math.ceil((g.expires_at - s.now) / 60)} 分钟
+     <button class="btn2" data-revoke="${esc(g.id)}">撤销</button></span> `).join("") : "";
+  const ids = new Set(W.map(w => w.call_id));
+  if (wSeen && "Notification" in window && Notification.permission === "granted")
+    W.filter(w => !wSeen.has(w.call_id)).forEach(w => new Notification(I18N.t("AgentHub：子 agent 请求写文件"), { body: `${pname(w.platform)} · ${w.responsibility}\n${w.cwd}` }));
+  wSeen = ids;
+  const key = W.map(w => w.call_id).join("|");
+  if (key === wKey) {   // 只刷新倒计时，不重画（免得按钮闪）
+    W.forEach(w => { const el = document.querySelector(`.card.w[data-c="${CSS.escape(w.call_id)}"] .left`); if (el) el.textContent = left(w.expires_at, s.now); });
+    return;
+  }
+  wKey = key;
+  document.getElementById("wcards").innerHTML = W.map(w => `<div class="card w" data-c="${esc(w.call_id)}">
+    <h3>请求写文件：<span translate="no">${esc(w.responsibility)}</span></h3>
+    <div class="who"><span class="c-${esc(w.caller_platform)}"><b>${esc(pname(w.caller_platform))}</b></span>
+      <span class="q mono" translate="no">${esc(w.caller_id)}</span> 想派 <span class="c-${esc(w.platform)}"><b>${esc(pname(w.platform))}</b></span>
+      <span class="q mono" translate="no">${esc(w.sub_agent_id)}</span>${w.model ? ` <span class="q">模型 <span translate="no">${esc(w.model)}</span></span>` : ""}</div>
+    <dl><dt>上级职责</dt><dd translate="no">${esc(w.caller_resp)}</dd>
+        <dt>工作目录</dt><dd class="mono" translate="no">${esc(w.cwd)}</dd>
+        <dt>写入范围</dt><dd class="mono" translate="no">${(w.write_paths || []).map(esc).join("<br>")}</dd>
+        <dt>任务</dt><dd><div class="task" translate="no">${esc(w.task)}</div></dd></dl>
+    <div class="q"><span class="mono" translate="no">${esc(w.call_id)}</span> · ${hm(w.asked_at)} 提出 · <span class="left">${left(w.expires_at, s.now)}</span></div>
+    <div class="acts" style="margin-top:6px">
+      <button class="allow" data-w="allow" title="这一个子 agent 可以修改工作目录里的文件">允许写入</button>
+      <select class="gh" title="授权时长"><option value="1">1 小时</option><option value="4">4 小时</option><option value="8">8 小时</option><option value="24">24 小时</option></select>
+      <select class="gp" title="授权目录">${(w.path_options || []).map((p, i) => `<option value="${i}" translate="no">${esc(p)}</option>`).join("")}</select>
+      <button data-w="allow_grant" title="允许，并在这段时间内对该平台在所选目录下的写入自动放行">允许并授权</button>
+      <button data-w="readonly" title="照样运行，但不给写权限；它会把要改的地方写成建议交回">只读运行</button>
+      <button data-w="deny" title="不启动这个子 agent，上级会收到「已拒绝」">拒绝</button></div>
+    <div class="err"></div></div>`).join("");
+}
 const notes = {};
 function renderDecisions(s) {
   const D = s.decisions || [];
-  document.title = (D.length ? `(${D.length}) ` : "") + "AgentHub 控制台";
+  const nAsk = D.length + (s.write_requests || []).length;
+  document.title = (nAsk ? `(${nAsk}) ` : "") + "AgentHub 控制台";
   const ids = new Set(D.map(d => d.trace_id));
   if (seen && "Notification" in window && Notification.permission === "granted")
-    D.filter(d => !seen.has(d.trace_id)).forEach(d => new Notification("AgentHub：待你决定", { body: `${d.title}\n${d.reason}` }));
+    D.filter(d => !seen.has(d.trace_id)).forEach(d => new Notification(I18N.t("AgentHub：待你决定"), { body: `${d.title}\n${d.reason}` }));
   seen = ids;
   const key = D.map(d => d.trace_id + d.updated_at).join("|");
   if (key !== cardKey) {
     cardKey = key;
     document.getElementById("cards").innerHTML = D.length ? D.map(d => `<div class="card" data-t="${esc(d.trace_id)}">
-      <h3>${esc(d.title)}</h3>
-      <div class="q">${esc(SRC[d.source] || d.source)} · ${esc(KIND[d.kind] || d.kind)}${d.project ? " · " + esc(d.project) : ""} · ${esc(STAGE[d.stage] || d.stage)}
-        · <span class="mono">${esc(d.trace_id)}</span>${d.branch ? ` · <span class="mono">${esc(d.branch)}</span>` : ""}</div>
+      <h3 translate="no">${esc(d.title)}</h3>
+      <div class="q">${esc(SRC[d.source] || d.source)} · ${esc(KIND[d.kind] || d.kind)}${d.project ? ` · <span translate="no">${esc(d.project)}</span>` : ""} · ${esc(STAGE[d.stage] || d.stage)}
+        · <span class="mono" translate="no">${esc(d.trace_id)}</span>${d.branch ? ` · <span class="mono" translate="no">${esc(d.branch)}</span>` : ""}</div>
       <div class="ask">${esc(d.reason)}</div>
-      ${d.summary ? `<div class="bg">${esc(d.summary)}</div>` : ""}
+      ${d.summary ? `<div class="bg" translate="no">${esc(d.summary)}</div>` : ""}
       <div class="q">派单 ${d.runs} 次 · 退回 ${d.fix_rounds} 轮 · ${d.tokens ? fmtTok(d.tokens) + " token" : "未计 token"} · <a href="#" data-open="${esc(d.trace_id)}">看全过程</a></div>
       <textarea placeholder="意见（「退回修改」必填，其他可选）" data-note="${esc(d.trace_id)}">${esc(notes[d.trace_id] || "")}</textarea>
       <div class="acts">${d.options.map((o, i) => `<button class="${i === 0 ? "primary" : ""}" data-act="${esc(o.action)}" title="${esc(o.hint)}">${esc(o.label)}</button>`).join("")}</div>
-      <div class="err"></div></div>`).join("") : `<div class="empty">现在没有需要你决定的事。</div>`;
+      <div class="err"></div></div>`).join("") : ((s.write_requests || []).length ? "" : `<div class="empty">现在没有需要你决定的事。</div>`);
   }
   const fin = (s.tickets || []).filter(t => t.status === "done" || t.status === "closed").slice(0, 6);
   document.getElementById("minis").innerHTML = fin.length ? `<span class="q">最近结案：</span>` + fin.map(t =>
-    `<span class="mini ${t.status}" title="${esc(t.reason || t.summary)}"><b>${t.status === "done" ? "✓" : "○"}</b> ${esc(t.title)}${t.reason ? " · " + esc(t.reason) : ""}</span>`).join("") : "";
+    `<span class="mini ${t.status}"${t.reason ? "" : ` translate="no"`} title="${esc(t.reason || t.summary)}"><b>${t.status === "done" ? "✓" : "○"}</b> <span translate="no">${esc(t.title)}</span>${t.reason ? " · " + esc(t.reason) : ""}</span>`).join("") : "";
 }
 const armed = {};
 function renderProjects(s) {
@@ -422,12 +492,12 @@ function renderProjects(s) {
   const el = document.getElementById("projs");
   if (el.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
   el.innerHTML = P.length ? `<table class="projs"><tr><th>项目</th><th>本地路径</th><th>分支</th><th>上次发布</th><th>待发布</th><th>上次推送</th><th></th></tr>
-    ${P.map(p => `<tr><td><b>${esc(p.name)}</b></td><td class="mono">${esc(p.path)}${p.exists ? "" : ` <span class="tag st-failed">不存在</span>`}</td>
-      <td class="mono">${esc(p.base)}</td><td>${p.last_release ? `<span class="mono">${esc(p.last_release.tag)}</span> · ${t(p.last_release.at)}` : "—"}</td>
+    ${P.map(p => `<tr><td><b translate="no">${esc(p.name)}</b></td><td class="mono"><span translate="no">${esc(p.path)}</span>${p.exists ? "" : ` <span class="tag st-failed">不存在</span>`}</td>
+      <td class="mono" translate="no">${esc(p.base)}</td><td>${p.last_release ? `<span class="mono" translate="no">${esc(p.last_release.tag)}</span> · ${t(p.last_release.at)}` : "—"}</td>
       <td>${p.unreleased ? `<b>${p.unreleased}</b> 张已合并工单` : "—"}</td><td>${p.last_push ? t(p.last_push.at) : "—"}</td>
       <td style="white-space:nowrap"><button class="btn2" data-rel="${esc(p.name)}">发布新版本</button><button class="btn2 ${armed[p.name] ? "arm" : ""}" data-push="${esc(p.name)}">${armed[p.name] ? "再点一次确认推送" : "推送到云端"}</button></td></tr>`).join("")}</table>
     ${(s.ops || []).length ? `<ul class="steps">${s.ops.slice(0, 6).map(o => `<li><span class="mono">${hm(o.at)}</span><span class="k">${o.kind === "push" ? "推送" : "发布"}</span>
-      <span>${tag(o.status)} <b>${esc(o.project)}</b> <span class="mono">${esc(o.ref)}</span> ${esc((o.summary || "").split("\n").slice(0, 3).join(" "))}</span></li>`).join("")}</ul>` : ""}`
+      <span>${tag(o.status)} <b translate="no">${esc(o.project)}</b> <span class="mono" translate="no">${esc(o.ref)}</span> <span translate="no">${esc((o.summary || "").split("\n").slice(0, 3).join(" "))}</span></span></li>`).join("")}</ul>` : ""}`
     : `<div class="empty">rules.json 里还没有配置项目。</div>`;
 }
 async function post(url, body) {
@@ -438,16 +508,16 @@ function renderTickets(s) {
   const key = (s.projects || []).join(",");
   if (key !== projKey) { projKey = key;
     document.getElementById("evproj").innerHTML = `<option value="">（不指定）</option>` +
-      (s.projects || []).map(p => `<option>${esc(p)}</option>`).join(""); }
+      (s.projects || []).map(p => `<option translate="no">${esc(p)}</option>`).join(""); }
   const T = s.tickets || [];
   document.getElementById("tickets").innerHTML = T.length ? `<table>
     <tr><th>创建</th><th>来源</th><th>标题</th><th>状态</th><th>原因 / 结论</th><th>次数</th><th>token</th></tr>
     ${T.map(k => `<tr class="tk ${openTrace === k.trace_id ? "open" : ""}" data-t="${esc(k.trace_id)}">
       <td class="mono">${t(k.created_at)}</td>
       <td>${esc(SRC[k.source] || k.source)} · ${esc(KIND[k.kind] || k.kind)}${k.dup_count > 1 ? ` <span class="q">×${k.dup_count}</span>` : ""}</td>
-      <td>${esc(k.title)}${k.project ? ` <span class="q">${esc(k.project)}</span>` : ""}</td>
+      <td><span translate="no">${esc(k.title)}</span>${k.project ? ` <span class="q" translate="no">${esc(k.project)}</span>` : ""}</td>
       <td>${tag(k.status)} <span class="q">${esc(STAGE[k.stage] || k.stage)}</span></td>
-      <td class="sum">${esc(k.reason || k.summary)}</td>
+      <td class="sum">${k.reason ? esc(k.reason) : `<span translate="no">${esc(k.summary)}</span>`}</td>
       <td class="mono" style="white-space:nowrap" title="派单 / 重派 / 退回修改">${k.runs} / ${k.attempts} / ${k.fix_rounds}</td>
       <td class="mono">${k.tokens ? fmtTok(k.tokens) : "—"}</td></tr>`).join("")}</table>`
     : `<div class="empty">还没有工单。在左边提交一个意见或报错试试。</div>`;
@@ -459,11 +529,11 @@ async function loadDetail() {
   if (!r.ok) { el.innerHTML = ""; return; }
   const d = await r.json();
   const keepDiff = el.querySelector("pre.diff");
-  el.innerHTML = `<div class="detail"><b>${esc(d.title)}</b> <span class="mono">${esc(d.trace_id)}</span>
-    ${d.branch ? `<div class="q">分支 <span class="mono">${esc(d.branch)}</span> · ${esc(d.diff_stat || "")}
+  el.innerHTML = `<div class="detail"><b translate="no">${esc(d.title)}</b> <span class="mono" translate="no">${esc(d.trace_id)}</span>
+    ${d.branch ? `<div class="q">分支 <span class="mono" translate="no">${esc(d.branch)}</span> · <span translate="no">${esc(d.diff_stat || "")}</span>
 </div>` : ""}
-    <ul class="steps">${d.steps.map(x => `<li><span class="mono">${hm(x.at)}</span><span class="k">${esc(STEPK[x.kind] || x.kind)}</span>
-      <span>${x.stage ? `<span class="q">${esc(STAGE[x.stage] || x.stage)}</span> ` : ""}${x.status ? tag(x.status) + " " : ""}${x.platform ? `<b>${esc(pname(x.platform))}</b> ` : ""}${esc(x.summary)}${x.ref && x.kind === "check" ? ` <span class="q mono">${esc(x.ref)}</span>` : ""}</span></li>`).join("")}</ul>
+    <ul class="steps">${d.steps.map(x => `<li><span class="mono">${hm(x.at)}</span><span class="k">${esc(I18N.t(STEPK[x.kind] || x.kind, "step"))}</span>
+      <span>${x.stage ? `<span class="q">${esc(STAGE[x.stage] || x.stage)}</span> ` : ""}${x.status ? tag(x.status) + " " : ""}${x.platform ? `<b>${esc(pname(x.platform))}</b> ` : ""}${["run", "review", "check"].includes(x.kind) ? `<span translate="no">${esc(x.summary)}</span>` : esc(x.summary)}${x.ref && x.kind === "check" ? ` <span class="q mono" translate="no">${esc(x.ref)}</span>` : ""}</span></li>`).join("")}</ul>
     ${d.branch && d.diff_stat ? `<button class="btn2" id="showdiff">查看改动</button>` : ""}</div>`;
   if (keepDiff) el.querySelector(".detail").appendChild(keepDiff);
 }
@@ -478,6 +548,7 @@ async function showDiff() {
 
 function render(s) {
   renderLimits(s);
+  renderWrites(s);
   renderDecisions(s);
   renderProjects(s);
   renderTickets(s);
@@ -492,6 +563,7 @@ function render(s) {
     [active.filter(a => a.role === "sub").length, "在岗子 agent"],
     [s.calls.filter(c => c.status === "running").length, "进行中的调用"],
     [(s.tickets || []).filter(t => t.status === "need_human").length, "待你决定的工单"],
+    [(s.write_requests || []).length, "待授权写权限"],
     [finishedCalls.length ? Math.round(100 * done / finishedCalls.length) + "%" : "—", "成功率"],
   ].map(([v, l, n]) => `<div class="stat"><b>${v}</b><span>${l}</span>${n ? `<small>${esc(n)}</small>` : ""}</div>`).join("")
     + donut((s.tokens || {})[tokRange] || {});
@@ -502,13 +574,18 @@ function render(s) {
   const nest = c => { const p = (A[c.caller_id] || {}).platform || "";
     return `<span class="nest c-${esc(p)}" style="--pc2: var(--${esc(PVAR(c.platform))})" title="${esc(c.caller_id)} 调用 ${esc(c.callee_id)}">
       <b>${esc(pname(p) || c.caller_id)}</b><span class="in">${esc(pname(c.platform))}</span></span>`; };
-  document.getElementById("calls").innerHTML = rows.length ? `<table>
+  const wp = new Set((s.write_requests || []).map(r => r.call_id));
+  const liveCalls = s.calls.filter(c => c.status === "running" || c.status === "waiting_for_parent");
+  const activeHtml = liveCalls.length ? `<table><tr><th>进行中</th><th>职责</th><th>状态</th><th></th></tr>${liveCalls.map(c =>
+    `<tr><td>${nest(c)}</td><td translate="no">${esc(c.responsibility)}</td><td>${wp.has(c.id) ? "等审批" : tag(c.status)}</td>
+     <td><button class="btn2" data-cancel="${esc(c.id)}">取消</button></td></tr>`).join("")}</table>` : "";
+  document.getElementById("calls").innerHTML = activeHtml + (rows.length ? `<table>
     <tr><th>完成时间</th><th>调用关系</th><th>职责</th><th>状态</th><th>用时</th><th>token</th><th>完成了什么</th></tr>
     ${rows.map(c => `<tr><td class="mono">${t(c.ended_at)}</td><td>${nest(c)}</td>
-      <td>${esc(c.responsibility)}</td><td>${tag(c.status)}</td><td>${dur(c.started_at, c.ended_at)}</td>
+      <td><span translate="no">${esc(c.responsibility)}</span>${c.model ? `<br><span class="q" translate="no">${esc(c.model)}${c.effort ? " · " + esc(c.effort) : ""}</span>` : ""}</td><td>${tag(c.status)}</td><td>${dur(c.started_at, c.ended_at)}</td>
       <td class="mono">${c.tokens == null ? "—" : fmtTok(c.tokens)}</td>
-      <td class="sum">${esc(c.summary)}</td></tr>`).join("")}</table>`
-    : `<div class="empty">还没有已完成的调用</div>`;
+      <td class="sum" translate="no">${esc(c.summary)}</td></tr>`).join("")}</table>`
+    : `<div class="empty">还没有已完成的调用</div>`);
 }
 
 async function tick() {
@@ -548,6 +625,34 @@ document.getElementById("evform").addEventListener("submit", async e => {
     openTrace = d.trace_id; e.target.reset(); tick();
   } catch (err) { msg.style.color = "var(--bad)"; msg.textContent = "提交失败：" + err; }
 });
+document.getElementById("wcards").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-w]"); if (!b) return;
+  const card = b.closest(".card"), cid = card.dataset.c;
+  card.querySelectorAll("button").forEach(x => x.disabled = true);
+  const d = await post(`/api/calls/${encodeURIComponent(cid)}/write`, { action: b.dataset.w,
+    hours: Number(card.querySelector(".gh").value), scope: Number(card.querySelector(".gp").value) });
+  if (d.error) { card.querySelector(".err").textContent = d.error; card.querySelectorAll("button").forEach(x => x.disabled = false); return; }
+  card.querySelector(".err").style.color = "var(--ok)"; card.querySelector(".err").textContent = `已${d.decision}`;
+  wKey = null; setTimeout(tick, 400);
+});
+document.getElementById("calls").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-cancel]"); if (!b) return;
+  if (!confirm(I18N.t("确定取消这个调用？子 agent 会被终止。"))) return;
+  b.disabled = true;
+  const d = await post(`/api/calls/${encodeURIComponent(b.dataset.cancel)}/cancel`, { reason: "控制台取消" });
+  if (d.error) { alert(I18N.t(d.error)); b.disabled = false; return; }
+  setTimeout(tick, 300);
+});
+document.getElementById("grants").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-revoke]"); if (!b) return;
+  b.disabled = true; await post(`/api/grants/${encodeURIComponent(b.dataset.revoke)}/revoke`, {}); tick();
+});
+document.getElementById("grantform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const d = await post("/api/grants", { platform: document.getElementById("gp").value.trim(), path: document.getElementById("gd").value.trim(),
+                                         hours: Number(document.getElementById("gh").value) });
+  const m = document.getElementById("gmsg"); m.textContent = d.error || "已新增"; tick();
+});
 const cardsEl = document.getElementById("cards");
 cardsEl.addEventListener("input", e => { if (e.target.dataset.note) notes[e.target.dataset.note] = e.target.value; });
 cardsEl.addEventListener("click", async e => {
@@ -559,7 +664,7 @@ cardsEl.addEventListener("click", async e => {
   b.disabled = true;
   const d = await post(`/api/tickets/${encodeURIComponent(tid)}/decision`, { action: b.dataset.act, note: notes[tid] || "" });
   if (d.error) { card.querySelector(".err").textContent = d.error; b.disabled = false; return; }
-  delete notes[tid]; cardKey = ""; tick();
+  delete notes[tid]; cardKey = null; tick();
 });
 document.getElementById("notify").addEventListener("click", async e => {
   if (!("Notification" in window)) { e.target.textContent = "浏览器不支持提醒"; return; }
@@ -582,7 +687,24 @@ document.getElementById("projs").addEventListener("click", async e => {
     msg.style.color = d.error ? "var(--bad)" : "var(--ok)"; msg.textContent = d.error || `已推送：${d.output || "完成"}`; tick();
   }
 });
-tick(); setInterval(tick, 2000);
+fetch("/api/health").then(r => r.json()).then(h => {
+  document.getElementById("inst").textContent = `pid ${h.pid} · ${h.code_dir}`;
+}).catch(() => {});
+async function loadCosts() {
+  try {
+    const d = await (await fetch("/api/costs?days=7", { cache: "no-store" })).json();
+    const sec = x => x == null ? "—" : x >= 60 ? (x / 60).toFixed(1) + " 分" : x.toFixed(0) + " 秒";
+    const row = (name, g) => `<tr><td>${name}</td><td>${g.calls}</td><td>${g.ok} / ${g.failed}</td>
+      <td class="mono">${fmtTok(g.tokens_total)}</td><td class="mono">${g.tokens_avg == null ? "—" : fmtTok(g.tokens_avg)}</td>
+      <td>${g.calls_without_tokens}</td><td>${g.self_reported_calls}</td><td>${sec(g.avg_sec)}</td><td>${sec(g.total_sec)}</td></tr>`;
+    const head = `<tr><th>平台</th><th>调用</th><th>成功 / 失败</th><th>token 合计</th><th>平均</th><th>无数据</th><th>自报</th><th>平均耗时</th><th>总耗时</th></tr>`;
+    document.getElementById("costs").innerHTML = d.by_platform.length
+      ? `<table>${head}${d.by_platform.map(g => row(`<b>${esc(PNAME[g.platform] || g.platform)}</b>`, g)).join("")}
+         ${d.by_model.map(g => row(`<span class="q">${esc(PNAME[g.platform] || g.platform)} · ${esc(g.model)}</span>`, g)).join("")}</table>`
+      : `<div class="empty">近 7 天还没有已结束的调用。</div>`;
+  } catch (e) {}
+}
+loadCosts(); setInterval(loadCosts, 30000); tick(); setInterval(tick, 2000);
 </script>
 </body>
 </html>

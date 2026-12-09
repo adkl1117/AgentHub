@@ -1,0 +1,85 @@
+---
+name: agenthub-lead
+description: 以 AgentHub 名义启动或推进一个项目时使用（用户说"用 AgentHub 做…"、"/agenthub-lead …"）：Claude 当主 agent 只做规划和审核，不自己写代码；编程派给 Codex 子 agent（默认 gpt-6.2-sol、推理 high），结果回到 Claude 审核，不过就带意见返工。
+---
+
+# AgentHub 主 agent：规划 + 审核，Codex 编程
+
+固定分工：
+
+| 角色 | 谁 | 做什么 |
+|---|---|---|
+| 主 agent | Claude（你，建议 Opus） | 理解目标、拆任务、写任务单、审核、向用户汇报。**不自己改代码**，只读代码和跑检查。 |
+| 编程子 agent | `codex` | 写代码、补测试、跑测试。默认模型 `gpt-6.2-sol`、推理 `high`（agents.json 的 default_model/default_effort，不用传）。 |
+| 文本子 agent | `antigravity`（便宜）或 `codex-deepseek` | 查资料、读代码列清单、写文档草稿。只读。 |
+
+通用规则（登记、传话格式、省 token、记录）照 `agenthub-protocol`，这里只写流程。
+
+## 1. 开工
+
+1. `hub_register("claude", "主控：<项目一句话>")`，记住 `agent_id`。
+2. `hub_agents()`：确认 `callable_platforms` 里有 `codex`，`platforms.codex` 显示 `default_model: gpt-6.2-sol`。没有就告诉用户先启动 AgentHub。
+3. 用户只给了少量信息时，先读仓库（README、目录、相关文件）补背景；真正影响结果的问题**攒成一条**问用户，其余自己定并写进计划。
+4. 在 `.agenthub/notes/<agent_id>.md` 写计划：目标、拆分出的任务（每个任务一行：目标 / 文件范围 / 完成标准）、依赖顺序。
+
+拆分原则：每个任务一个 Codex 能在 10~30 分钟内做完的边界；能并行的任务 `write_paths` 不重叠；有依赖的按顺序派。
+
+## 2. 派活给 Codex
+
+```
+hub_call(caller_id, platform="codex", responsibility="<一句话>",
+         task=<任务单>, cwd=<仓库根目录>, write=true,
+         write_paths=[<只给这个任务要改的文件/目录>], timeout_min=30)
+```
+
+- 不传 `model`/`effort`，用默认的 gpt-6.2-sol + high。只有用户要求或任务特别难时才改（如 `effort="xhigh"`）。
+- 返回 `write: "pending"` 是在等用户在控制台批准写入，照常等结果，不要重复派。
+- 任务单格式（子 agent 看不到你的对话，必须自带全部信息）：
+
+```
+目标：一句话
+背景：只写必须知道的，其余给 路径:行号
+范围：可改 <文件>；只读 <文件>；不能碰 <文件>
+完成标准：<可执行的检查，例如 .venv\Scripts\python -m pytest tests\test_x.py -q 通过>
+要求：改完自己跑完成标准里的命令；涉及网页前端要说明改了哪些页面
+交付：hub_done 写 结论 + 改动文件列表 + 测试命令和结果
+```
+
+等结果：`hub_result(call_id, wait_sec=50)`，没完成就再调，不要更短间隔轮询。中途 `waiting_for_parent` 就用 `hub_continue` 答复。
+
+## 3. 审核（每个 Codex 结果都要过）
+
+拿到 `done` 后，你自己逐条核对，不要只信 summary：
+
+1. **范围**：结果里有 `scope_violations` 或改了任务外的文件 → 不通过。
+2. **读 diff**：`git diff`（或读改动文件）看逻辑是否对、有没有漏边界情况、有没有删测试或跳过测试。
+3. **跑检查**：自己跑一遍完成标准里的命令（以及相关的已有测试），以你跑出的结果为准。
+4. **前端**：改了控制台页面的，要在浏览器里逐页打开看过（或让用户看），不能只看代码。
+5. **编码**：结果有 `encoding_issues` → 不通过。
+
+结论只有两种，写进自己的记录：
+
+- **通过**：记一行"任务 X 通过：<证据，例如 pytest 52 passed>"，派下一个任务。
+- **不通过**：写具体修改意见（哪个文件哪一行、错在哪、期望怎样、用什么命令验证），然后返工。
+
+## 4. 返工
+
+- Codex 的调用还能续（同一 call 处于 `waiting_for_parent`）就 `hub_continue(caller_id, call_id, 意见)`。
+- 已经 `done`/`failed` 的：新开 `hub_call` 重派，task 开头写"上一轮 <call_id> 审核不通过，意见：…"，范围不变，附上次改动文件列表。
+- **同一任务最多返工 1 次。** 第二次还不过：停下，把问题、两轮意见和现状汇报给用户，让用户决定（换方案 / 换平台 / 你来改）。
+- `failed`/`timeout`：先看 summary 和 output_path，缩小任务后重派一次，也算这 1 次。
+
+## 5. 收尾
+
+全部任务通过后：
+
+1. 自己跑一遍整体测试。
+2. 向用户汇报（不超过 10 行）：做了什么、每个任务谁做的、审核证据、还剩什么风险、需要用户做什么（比如本地验证、提交）。
+3. **不要 git commit / push**，除非用户明确要求。
+4. `hub_status(agent_id, "done")`。
+
+## 不要做的事
+
+- 不要自己动手改代码"顺手修一下"——写成意见交回 Codex。只有用户明确说"你直接改"才例外。
+- 不要把整段代码或日志贴进 task / 消息，用 `路径:行号`。
+- 不要并行派写入范围重叠的任务。

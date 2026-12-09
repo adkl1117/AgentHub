@@ -27,13 +27,16 @@
              background: rgba(255,255,255,.18); }
   nav a .n.hot { background: var(--warn); color: #0b0b0b; }
   nav a .ext { margin-left: auto; font-size: 12px; opacity: .7; }
-  .foot { margin-top: auto; font-size: 11px; color: var(--side-mute); padding: 10px; }
+  .foot { font-size: 11px; color: var(--side-mute); padding: 10px; }
   .foot::before { content: "●"; color: #6aabf1; margin-right: 6px; }
   .foot.off::before { color: #dc3c3d; }
+  .langbtn { align-self: flex-start; margin: 0 10px; font: inherit; font-size: 12px; padding: 2px 12px; border-radius: 99px; cursor: pointer;
+             color: var(--side-ink); background: transparent; border: 1px solid var(--side-mute); }
+  .langbtn:hover { background: var(--side2); }
   main { min-width: 0; height: 100vh; }
   iframe { width: 100%; height: 100%; border: 0; display: block; background: var(--page); }
   @media (max-width: 760px) { body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-    nav { flex-direction: row; flex-wrap: wrap; padding: 8px; } .brand, .grp, .foot { display: none; } main { height: calc(100vh - 56px); } }
+    nav { flex-direction: row; flex-wrap: wrap; padding: 8px; } .brand, .grp, .foot, .langbtn { display: none; } main { height: calc(100vh - 56px); } }
 </style>
 </head>
 <body>
@@ -48,9 +51,11 @@
   <div class="grp">交付</div>
   <a href="#release" data-v="release"><span class="ic">⇪</span>发布与推送</a>
   <div id="plays"></div>
+  <button class="langbtn" id="langbtn" data-lang-btn translate="no" style="margin-top:auto">English</button>
   <div class="foot" id="foot">连接中…</div>
 </nav>
 <main><iframe id="view" title="AgentHub 视图"></iframe></main>
+<script src="/static/i18n.js"></script>
 <script>
 const VIEWS = { decide: "/console?embed=1&view=decide", flow: "/flow?embed=1", tickets: "/console?embed=1&view=tickets",
                 agents: "/console?embed=1&view=agents", release: "/console?embed=1&view=release" };
@@ -67,7 +72,7 @@ async function tick() {
   const foot = document.getElementById("foot");
   try {
     const s = await (await fetch("/api/state", { cache: "no-store" })).json();
-    const d = (s.decisions || []).length;
+    const d = (s.decisions || []).length + (s.write_requests || []).length;
     const nd = document.getElementById("n-decide"); nd.textContent = d; nd.classList.toggle("hot", d > 0);
     document.getElementById("n-flow").textContent = (s.tickets || []).filter(t => !["done", "closed"].includes(t.status)).length;
     document.getElementById("n-agents").textContent = (s.agents || []).filter(a => a.active).length;
@@ -78,10 +83,10 @@ async function tick() {
       tick.k = key; plays = {};
       P.forEach(p => plays["play-" + p.name] = p.play);
       document.getElementById("plays").innerHTML = P.length ? `<div class="grp">演示项目</div>` + P.map(p =>
-        `<a href="#play-${esc(p.name)}" data-v="play-${esc(p.name)}"><span class="ic">▶</span>${esc(p.name)}<span class="ext" title="在新标签页打开" data-out="${esc(p.play)}">↗</span></a>`).join("") : "";
+        `<a href="#play-${esc(p.name)}" data-v="play-${esc(p.name)}"><span class="ic">▶</span><span translate="no">${esc(p.name)}</span><span class="ext" title="在新标签页打开" data-out="${esc(p.play)}">↗</span></a>`).join("") : "";
       show();
     }
-    foot.className = "foot"; foot.textContent = "实时 · " + new Date(s.now * 1000).toLocaleTimeString("zh-CN", { hour12: false });
+    foot.className = "foot"; foot.textContent = "实时 · " + new Date(s.now * 1000).toLocaleTimeString(I18N.loc, { hour12: false });
   } catch (e) { foot.className = "foot off"; foot.textContent = "连接中断，重试中"; }
 }
 document.getElementById("nav").addEventListener("click", e => {

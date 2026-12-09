@@ -1,6 +1,6 @@
 [project]
 name = "agenthub"
-version = "0.1.0"
+version = "0.2.0"
 description = "本地多 coding agent 传话与调用平台（MCP）"
 requires-python = ">=3.10"
 dependencies = ["mcp>=2.3,<3", "uvicorn>=0.30", "starlette>=0.40"]
@@ -19,7 +19,7 @@ build-backend = "setuptools.build_meta"
 packages = ["agenthub"]
 
 [tool.setuptools.package-data]
-agenthub = ["web/*.html"]
+agenthub = ["web/*.html", "web/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

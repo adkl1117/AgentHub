@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS agents (
     platform TEXT NOT NULL,
     role TEXT NOT NULL,              -- main | sub
     responsibility TEXT NOT NULL,
-    status TEXT NOT NULL,            -- working | waiting | idle | done | failed
+    status TEXT NOT NULL,            -- working | waiting | idle | done | failed | expired
     note TEXT NOT NULL DEFAULT '',
     parent_id TEXT,
     depth INTEGER NOT NULL DEFAULT 0,
@@ -33,12 +33,21 @@ CREATE TABLE IF NOT EXISTS calls (
     callee_id TEXT NOT NULL,
     platform TEXT NOT NULL,
     responsibility TEXT NOT NULL,
-    status TEXT NOT NULL,            -- running | done | failed | timeout
+    status TEXT NOT NULL,            -- running | done | failed | timeout | interrupted | waiting_for_parent
     summary TEXT NOT NULL DEFAULT '',
     output TEXT,                     -- 子 agent 完整输出，取走一次后清空
     tokens INTEGER,                  -- 本次调用消耗的 token（拿不到为 NULL）
     started_at REAL NOT NULL,
     ended_at REAL
+);
+CREATE TABLE IF NOT EXISTS write_grants (
+    id TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,          -- 平台名，或 * 表示所有平台
+    path TEXT NOT NULL,              -- 规范化后的绝对路径，这个目录下的写入自动放行
+    expires_at REAL NOT NULL,
+    created_at REAL NOT NULL,
+    created_by TEXT NOT NULL DEFAULT 'console',
+    revoked_at REAL
 );
 CREATE TABLE IF NOT EXISTS comms (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,6 +132,26 @@ CREATE INDEX IF NOT EXISTS idx_comms_at ON comms(at);
 
 ACTIVE = ("working", "waiting", "idle")
 
+# 调用表后加的列（老数据库自动补上）
+CALL_MIGRATIONS = {
+    "question": "TEXT",       # 子 agent 向上级提的问题（waiting_for_parent 时有值）
+    "asked_at": "REAL",       # 提问时间，用来判断上级是否太久没答复
+    "session_id": "TEXT",     # 命令行子 agent 的会话 id，用来 resume 续跑
+    "cwd": "TEXT",            # 续跑要用的工作目录和写权限（不依赖内存里的任务正文）
+    "write_flag": "INTEGER",
+    "write_decision": "TEXT", # 写权限审批结果：allow|readonly|deny|timeout
+    "write_paths": "TEXT",    # 写入范围（规范化路径的 JSON 列表），进行中的调用据此判断冲突
+    "scope_violations": "TEXT",  # 越界改动的文件（JSON 列表）
+    "scope_check": "TEXT",    # ok | violations | skipped(非 git 仓库)
+    "model": "TEXT",          # 实际（或请求的/默认的）模型
+    "model_req": "TEXT",      # 请求的模型，续跑时沿用
+    "effort": "TEXT",
+    "model_source": "TEXT",   # reported | requested | default
+    "encoding_issues": "TEXT",  # 编码可疑的文件（JSON 列表）
+    "timeout_s": "REAL",      # 原调用的超时，续跑沿用
+    "tokens_source": "TEXT",  # parsed（命令行输出解析）| self_reported（子 agent 在 hub_done 里自报）
+}
+
 # 第 3、4 期给 tickets 加的列（老数据库自动补上）
 TICKET_MIGRATIONS = {
     "merge_commit": "TEXT NOT NULL DEFAULT ''",   # 合并进主分支后的提交
@@ -155,6 +184,11 @@ class Store:
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(calls)")}
             if "tokens" not in cols:
                 self._db.execute("ALTER TABLE calls ADD COLUMN tokens INTEGER")
+            if "output_path" not in cols:
+                self._db.execute("ALTER TABLE calls ADD COLUMN output_path TEXT")
+            for col, ddl in CALL_MIGRATIONS.items():
+                if col not in cols:
+                    self._db.execute(f"ALTER TABLE calls ADD COLUMN {col} {ddl}")
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(agents)")}
             if "outcome" not in cols:
                 self._db.execute("ALTER TABLE agents ADD COLUMN outcome TEXT")
@@ -230,6 +264,62 @@ class Store:
             out.append(r)
         return out
 
+    def expire_stale(self, hours: float) -> int:
+        """把超过 hours 小时没动静、且没有进行中调用（作为调用方或被调用方）的在岗 agent 标为 expired。"""
+        now = time.time()
+        marks = ",".join("?" * len(ACTIVE))
+        rows = self._all(
+            f"""SELECT id FROM agents WHERE status IN ({marks}) AND last_seen < ?
+                AND NOT EXISTS (SELECT 1 FROM calls WHERE status IN ('running','waiting_for_parent')
+                                AND (caller_id=agents.id OR callee_id=agents.id))""",
+            (*ACTIVE, now - hours * 3600))
+        note = f"超过 {hours:g} 小时无活动，已标记过期"
+        for r in rows:
+            self._x("UPDATE agents SET status='expired', note=?, ended_at=? WHERE id=?", (note, now, r["id"]))
+        return len(rows)
+
+    TERMINAL_CALLS = ("done", "failed", "timeout", "interrupted", "cancelled")
+
+    def costs(self, days: float = 7) -> dict[str, Any]:
+        """按平台、平台+模型汇总近 days 天的终态调用：次数、成败、tokens、耗时。"""
+        since = time.time() - days * 86400
+        marks = ",".join("?" * len(self.TERMINAL_CALLS))
+        rows = self._all(
+            f"""SELECT platform, model, status, tokens, tokens_source, started_at, ended_at FROM calls
+                WHERE status IN ({marks}) AND started_at >= ?""", (*self.TERMINAL_CALLS, since))
+
+        def agg(keyf):
+            groups: dict[Any, dict[str, Any]] = {}
+            for r in rows:
+                g = groups.setdefault(keyf(r), {"calls": 0, "ok": 0, "failed": 0, "tokens_total": 0,
+                                                "_tok_n": 0, "calls_without_tokens": 0,
+                                                "self_reported_calls": 0, "total_sec": 0.0, "_dur_n": 0})
+                g["calls"] += 1
+                g["ok" if r["status"] == "done" else "failed"] += 1
+                if r["tokens"] is None:
+                    g["calls_without_tokens"] += 1
+                else:
+                    g["tokens_total"] += r["tokens"]; g["_tok_n"] += 1
+                    if r["tokens_source"] == "self_reported":
+                        g["self_reported_calls"] += 1
+                if r["ended_at"]:
+                    g["total_sec"] += max(0.0, r["ended_at"] - r["started_at"]); g["_dur_n"] += 1
+            out = []
+            for k, g in sorted(groups.items(), key=lambda kv: -kv[1]["calls"]):
+                tn, dn = g.pop("_tok_n"), g.pop("_dur_n")
+                g["tokens_avg"] = round(g["tokens_total"] / tn) if tn else None
+                g["avg_sec"] = round(g["total_sec"] / dn, 1) if dn else None
+                g["total_sec"] = round(g["total_sec"], 1)
+                out.append((k, g))
+            return out
+
+        return {"days": days,
+                "note": "只统计终态调用；failed 含 failed/timeout/interrupted/cancelled；"
+                        "tokens 平均值只算有数据的调用，self_reported_calls 是子 agent 自报的次数（不是解析所得）",
+                "by_platform": [{"platform": k, **g} for k, g in agg(lambda r: r["platform"])],
+                "by_model": [{"platform": k[0], "model": k[1], **g}
+                             for k, g in agg(lambda r: (r["platform"], r["model"] or "(未知)"))]}
+
     # ---- mailbox / comms ----
     def log_comm(self, from_id: str, to_id: str, kind: str, chars: int = 0,
                  call_id: str | None = None) -> None:
@@ -279,11 +369,52 @@ class Store:
 
     def finish_call(self, call_id: str, status: str, summary: str, output: str,
                     tokens: int | None = None) -> None:
-        self._x("UPDATE calls SET status=?, summary=?, output=?, tokens=?, ended_at=? WHERE id=?",
-                (status, summary, output, tokens, time.time(), call_id))
+        # 有 token 数且之前没标过来源（例如自报）的，记为命令行解析得到
+        self._x("""UPDATE calls SET status=?, summary=?, output=?, tokens=?, ended_at=?,
+                   tokens_source=CASE WHEN ? IS NULL THEN tokens_source
+                                      WHEN tokens_source IS NULL THEN 'parsed' ELSE tokens_source END
+                   WHERE id=?""",
+                (status, summary, output, tokens, time.time(), tokens, call_id))
         c = self.call(call_id)
         if c:
             self.log_comm(c["callee_id"], c["caller_id"], "result", len(output), call_id=call_id)
+
+    CALL_FIELDS = {"status", "question", "asked_at", "session_id", "cwd", "write_flag", "timeout_s", "write_decision",
+                   "write_paths", "scope_violations", "scope_check",
+                   "model", "model_req", "effort", "model_source", "encoding_issues",
+                   "output", "tokens", "tokens_source"}
+
+    def update_call(self, call_id: str, **f: Any) -> None:
+        bad = set(f) - self.CALL_FIELDS
+        if bad:
+            raise ValueError(f"unknown call fields {bad}")
+        sets = ", ".join(f"{k}=?" for k in f)
+        self._x(f"UPDATE calls SET {sets} WHERE id=?", (*f.values(), call_id))
+
+    def active_call_of(self, callee_id: str) -> dict[str, Any] | None:
+        """某个子 agent 名下进行中（running 或等上级答复）的调用。"""
+        return self._one("""SELECT * FROM calls WHERE callee_id=?
+                            AND status IN ('running','waiting_for_parent')
+                            ORDER BY started_at DESC LIMIT 1""", (callee_id,))
+
+    def waiting_calls(self) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM calls WHERE status='waiting_for_parent'")
+
+    def set_output_path(self, call_id: str, path: str) -> None:
+        self._x("UPDATE calls SET output_path=? WHERE id=?", (path, call_id))
+
+    def interrupt_running(self, summary: str) -> list[dict[str, Any]]:
+        """服务重启时，把还停在 running 的调用标成 interrupted，返回这些调用。"""
+        rows = self._all("SELECT * FROM calls WHERE status='running'")
+        for c in rows:
+            self._x("""UPDATE calls SET status='interrupted', summary=?, output=?, ended_at=?
+                       WHERE id=?""", (summary, summary, time.time(), c["id"]))
+        return rows
+
+    def interrupted_call_of(self, callee_id: str) -> dict[str, Any] | None:
+        """某个子 agent 名下被重启中断的调用（迟到的 hub_done 用）。"""
+        return self._one("""SELECT * FROM calls WHERE callee_id=? AND status='interrupted'
+                            ORDER BY started_at DESC LIMIT 1""", (callee_id,))
 
     def call(self, call_id: str) -> dict[str, Any] | None:
         return self._one("SELECT * FROM calls WHERE id=?", (call_id,))
@@ -303,8 +434,43 @@ class Store:
     def calls(self, limit: int = 200) -> list[dict[str, Any]]:
         return self._all(
             """SELECT id, caller_id, callee_id, platform, responsibility, status, summary,
-                      tokens, started_at, ended_at FROM calls ORDER BY started_at DESC LIMIT ?""",
+                      tokens, model, model_source, effort, started_at, ended_at
+               FROM calls ORDER BY started_at DESC LIMIT ?""",
             (limit,))
+
+    def active_scopes(self) -> list[dict[str, Any]]:
+        """进行中（含等审批、等上级答复）且持有写入范围的调用。"""
+        return self._all("""SELECT id, platform, responsibility, write_paths FROM calls
+                            WHERE status IN ('running','waiting_for_parent') AND write_paths IS NOT NULL""")
+
+    # ---- 写入授权 ----
+    def add_grant(self, platform: str, path: str, expires_at: float, created_by: str = "console") -> str:
+        gid = new_id("grant")
+        self._x("""INSERT INTO write_grants(id, platform, path, expires_at, created_at, created_by)
+                   VALUES(?,?,?,?,?,?)""", (gid, platform, path, expires_at, time.time(), created_by))
+        return gid
+
+    def grants(self) -> list[dict[str, Any]]:
+        """有效授权（未过期、未撤销）。"""
+        return self._all("""SELECT * FROM write_grants WHERE revoked_at IS NULL AND expires_at>?
+                            ORDER BY created_at DESC""", (time.time(),))
+
+    def revoke_grant(self, grant_id: str) -> bool:
+        return self._x("UPDATE write_grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+                       (time.time(), grant_id)).rowcount > 0
+
+    def calls_list(self, caller_id: str = "", statuses: tuple = (), limit: int = 20) -> list[dict[str, Any]]:
+        where, args = [], []
+        if caller_id:
+            where.append("caller_id=?"); args.append(caller_id)
+        if statuses:
+            where.append(f"status IN ({','.join('?' * len(statuses))})"); args.extend(statuses)
+        sql = ("SELECT id, caller_id, callee_id, platform, responsibility, status, question, tokens, "
+               "write_decision, scope_violations, scope_check, model, effort, model_source, "
+               "encoding_issues, started_at, ended_at FROM calls"
+               + (" WHERE " + " AND ".join(where) if where else "")
+               + " ORDER BY started_at DESC LIMIT ?")
+        return self._all(sql, tuple(args) + (limit,))
 
     # ---- agent 回执 ----
     def set_outcome(self, agent_id: str, outcome: str) -> None:

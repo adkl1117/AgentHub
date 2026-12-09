@@ -1,0 +1,454 @@
+/* AgentHub 控制台的中英文切换。
+ * 语言存在 localStorage "agenthub.lang"（zh 默认 / en）。中文模式什么都不改；
+ * 英文模式下：按词典整串精确匹配 → 正则模板 → 按「 · 」「，」切段再译，翻译文本节点和
+ * placeholder / title / aria-label / 按钮 value，并用 MutationObserver 处理之后动态画出来的内容。
+ * 用户/agent 产生的内容（任务、职责、摘要、标题、路径、id、模型名…）所在元素带 translate="no"（或 class="raw"），翻译器跳过。 */
+(function () {
+  "use strict";
+  var KEY = "agenthub.lang";
+  var lang = "zh";
+  try { lang = localStorage.getItem(KEY) === "en" ? "en" : "zh"; } catch (e) {}
+  var HAN = /[\u4e00-\u9fff]/;
+
+  // ---------------------------------------------------------------- 词典（整串精确匹配）
+  var DICT = {
+    // ---- 页面标题 / 外壳
+    "AgentHub 控制台": "AgentHub Console",
+    "AgentHub 工作串": "AgentHub Work streams",
+    "AgentHub 视图": "AgentHub view",
+    "工作串": "Work streams",
+    "多 agent 协作 · 只在本机": "Multi-agent collaboration · local only",
+    "工作": "Work",
+    "交付": "Delivery",
+    "待你决定": "Needs you",
+    "工单与提交": "Tickets",
+    "agent 与沟通": "Agents & messages",
+    "发布与推送": "Release & push",
+    "演示项目": "Demo projects",
+    "在新标签页打开": "Open in new tab",
+    "连接中…": "Connecting…",
+    "连接中断，重试中": "Disconnected, retrying…",
+    "实时": "Live",
+    "打开带侧边栏的界面 →": "Open the sidebar view →",
+    "← 打开带侧边栏的界面": "← Open the sidebar view",
+
+    // ---- 状态 / 阶段 / 类型 / 来源 / 步骤类型（SNAME / STAGE / KIND / SRC / STEPK / STATUS）
+    "工作中": "Working", "等待中": "Waiting", "空闲": "Idle", "已完成": "Done", "失败": "Failed",
+    "运行中": "Running", "已取消": "Cancelled", "等上级答复": "Awaiting parent", "重启中断": "Interrupted by restart",
+    "已过期": "Expired", "超时": "Timed out", "排队中": "Queued", "已关闭": "Closed",
+    "建分支": "Branch created", "已提交": "Committed", "无新改动": "No changes", "未通过": "Not passed", "通过": "Passed",
+    "要修改": "Changes needed", "退回": "Sent back", "重派": "Re-dispatched", "重复": "Duplicate", "跳过": "Skipped",
+    "已合并": "Merged", "已撤销": "Reverted", "批准合并": "Approve merge", "退回修改": "Request changes",
+    "换人重审": "Re-review by another", "换人重试": "Retry with another", "转为改代码": "Convert to code change",
+    "结案": "Close", "撤销合并": "Revert merge", "自动合并": "Auto-merge", "成功": "Success",
+    "核实": "Verify", "改代码": "Code change", "完整检查": "Full check", "审查": "Review", "合并": "Merge",
+    "合并后复检": "Post-merge check", "事件": "Event",
+    "意见": "Feedback", "报错": "Bug report", "巡检": "Patrol", "告警": "Alert", "改代码请求": "Code change request",
+    "手工": "Manual", "脚本": "Script", "agent 上报": "Agent report", "定时": "Scheduled",
+    "派单": "Dispatch", "检查": "Check", "状态": "Status", "你的决定": "Your decision",
+    "处理中": "Processing", "主控": "Lead",
+
+    // ---- 决定区 / 写权限 / 授权
+    "（你的决定会记进工单，然后送回队列继续）": "(your decision is recorded on the ticket, then it goes back to the queue)",
+    "开启桌面提醒": "Enable desktop alerts", "桌面提醒已开启": "Desktop alerts on",
+    "提醒被浏览器拒绝了": "Alerts blocked by the browser", "浏览器不支持提醒": "Browser does not support alerts",
+    "写权限：": "Write access: ",
+    "全局已开": "on globally",
+    "（启动时设了 AGENTHUB_ALLOW_WRITE=1），子 agent 要写文件时不再逐个问你。": " (AGENTHUB_ALLOW_WRITE=1 was set at startup); you will no longer be asked each time a sub-agent writes files.",
+    "逐个请求问你": "asked per request",
+    "。子 agent 默认只读；主 agent 要求写文件时，请求会出现在这里，由你对这一次单独决定。": ". Sub-agents are read-only by default; when a lead agent asks to write files, the request shows up here and you decide that one case.",
+    "写入授权：": "Write grants: ",
+    "所有平台": "All platforms", "撤销": "Revoke",
+    "手动授权：": "Manual grant: ",
+    "平台（* 为全部）": "Platform (* = all)",
+    "绝对路径，例如 D:\\proj": "Absolute path, e.g. D:\\proj",
+    "1 小时": "1 hour", "4 小时": "4 hours", "8 小时": "8 hours", "24 小时": "24 hours",
+    "新增授权": "Add grant", "已新增": "Added",
+    "授权时长": "Grant duration", "授权目录": "Grant directory",
+    "请求写文件：": "Write request: ",
+    "想派": "wants to dispatch",
+    "模型": "model",
+    "上级职责": "Parent role", "工作目录": "Work dir", "写入范围": "Write scope", "任务": "Task",
+    "允许写入": "Allow write", "允许写入并授权": "Allow write and grant",
+    "允许并授权": "Allow & grant", "只读运行": "Run read-only", "拒绝": "Deny",
+    "这一个子 agent 可以修改工作目录里的文件": "This one sub-agent may modify files in the work directory",
+    "允许，并在这段时间内对该平台在所选目录下的写入自动放行": "Allow, and auto-approve this platform's writes under the chosen directory for this period",
+    "照样运行，但不给写权限；它会把要改的地方写成建议交回": "Run anyway without write access; it will hand back its intended changes as suggestions",
+    "不启动这个子 agent，上级会收到「已拒绝」": "Do not start this sub-agent; the parent will be told it was denied",
+    "已允许写入": "Write allowed", "已允许写入并授权": "Write allowed and granted",
+    "已只读运行": "Set to run read-only", "已拒绝": "Denied",
+    "AgentHub：子 agent 请求写文件": "AgentHub: sub-agent requests file write access",
+    "AgentHub：待你决定": "AgentHub: needs your decision",
+    "意见（「退回修改」必填，其他可选）": "Note (required for “Request changes”, optional otherwise)",
+    "看全过程": "View history",
+    "未计 token": "tokens not counted",
+    "现在没有需要你决定的事。": "Nothing needs your decision right now.",
+    "最近结案：": "Recently closed: ",
+    // 决定选项的提示（automation.options）
+    "不再处理，清理工作目录（分支保留）": "Stop handling it and clean up the work directory (branch kept)",
+    "合进本地主分支，再跑一遍检查": "Merge into the local main branch, then run checks again",
+    "把你的意见交给写代码的 agent": "Pass your note to the coding agent",
+    "换一个平台重新审查": "Review again on a different platform",
+    "git revert 这次合并，主分支回到合并前": "git revert this merge; main goes back to how it was",
+    "保留合并并结案": "Keep the merge and close",
+    "你自己处理复检失败的问题": "You handle the failed re-check yourself",
+    "重试": "Retry", "换个 agent 重试": "Retry with another agent",
+    "同一阶段再派一次，额外放宽次数和预算；可以附一句意见": "Dispatch the same stage again with extra runs and budget; you can add a note",
+    "避开上次用的平台": "Avoid the platform used last time",
+    "授权这张单子改代码（只在独立分支里改）": "Allow this ticket to change code (on a separate branch only)",
+
+    // ---- 发布与推送
+    "（全部在本地；「推送到云端」要连点两次才执行）": "(all local; “Push to cloud” needs two clicks to run)",
+    "项目": "Project", "本地路径": "Local path", "分支": "Branch", "上次发布": "Last release", "待发布": "Unreleased",
+    "上次推送": "Last push", "不存在": "Missing", "张已合并工单": "merged tickets",
+    "发布新版本": "Publish release", "推送到云端": "Push to cloud", "再点一次确认推送": "Click again to confirm push",
+    "推送": "Push", "发布": "Release",
+    "发布中…": "Publishing…", "推送中…": "Pushing…",
+    "rules.json 里还没有配置项目。": "No projects configured in rules.json yet.",
+
+    // ---- 自动化工单
+    "自动化工单": "Automation tickets",
+    "（提交 → 去重 → 规则 → 排队 → 派单 → 回执；点一行看全过程）": "(submit → dedupe → rules → queue → dispatch → receipt; click a row for the full history)",
+    "类型": "Type", "（不指定）": "(none)", "标题": "Title", "描述": "Description",
+    "一句话说清楚": "Say it in one sentence",
+    "现象、复现步骤、期望结果": "What happens, steps to reproduce, expected result",
+    "提交": "Submit",
+    "创建": "Created", "来源": "Source", "原因 / 结论": "Reason / outcome", "次数": "Count",
+    "派单 / 重派 / 退回修改": "Runs / retries / fix rounds",
+    "还没有工单。在左边提交一个意见或报错试试。": "No tickets yet. Try submitting feedback or a bug report on the left.",
+    "查看改动": "View changes",
+
+    // ---- agent 与沟通
+    "指挥关系": "Command chain", "（外圈包含内圈 = 外圈在调用内圈）": "(outer ring contains inner ring = the outer one is calling the inner one)",
+    "沟通": "Messages",
+    "（▼ 上级下达 · ▲ 下级汇报；正文阅后即删，只显示职责和结果摘要）": "(▼ parent assigns · ▲ child reports; message bodies are deleted after reading, only roles and result summaries are shown)",
+    "全部": "All",
+    "▼ 下达": "▼ Assigned", "▲ 汇报": "▲ Reported", "↔ 平级": "↔ Peer",
+    "派活：": "Assigned: ", "交回结果": "Returned result", "传话": "Relayed message",
+    "内容已由对方读取，平台不留存": "content read by the recipient, not stored",
+    "现在没有 agent 在工作": "No agents working right now",
+    "还没有沟通记录": "No messages yet",
+    "各平台 token 占比，总计": "Token share by platform, total",
+    "token 合计": "Total tokens",
+    "子 agent 消耗 token": "Sub-agent token usage",
+    "今日": "Today", "近 7 天": "Last 7 days",
+    "这段时间没有可统计的调用": "No countable calls in this period",
+    "在岗主 agent": "Lead agents on duty", "在岗子 agent": "Sub-agents on duty", "进行中的调用": "Calls in progress",
+    "待你决定的工单": "Tickets awaiting you", "待授权写权限": "Write requests pending", "成功率": "Success rate",
+
+    // ---- 限额
+    "Claude Code 限额": "Claude Code limits", "Codex 限额": "Codex limits", "Antigravity 限额": "Antigravity limits",
+    "DeepSeek 余额": "DeepSeek balance",
+    "5 小时": "5 h", "每周": "Weekly",
+    "已重置，等待新数据": "Reset, waiting for new data", "已用": "Used",
+    "在线": "online", "离线，请打开 Antigravity 并启用“AgentHub 桥接”": "offline — open Antigravity and enable “AgentHub bridge”",
+    "暂无数据": "No data yet", "查询中…": "Checking…", "余额不足，不可用": "Insufficient balance, unavailable", "可用": "Available",
+    "每分钟刷新": "Refreshes every minute",
+    "本机会话记录": "local session logs", "Codex 官方接口": "Codex official API", "Claude Code 状态栏": "Claude Code status line",
+    "还没收到数据：打开 Claude Code 命令行窗口（桌面版不会推送）后每分钟更新；没装状态栏请先运行 scripts\\install_claude_statusline.py":
+      "No data yet: open a Claude Code command-line window (the desktop app does not push) and it updates every minute; if the status line is not installed, run scripts\\install_claude_statusline.py first",
+    "未设置 DEEPSEEK_API_KEY": "DEEPSEEK_API_KEY is not set",
+    "服务重启中断": "Interrupted by service restart", "已开对话": "Conversation opened",
+    "等待你授权写权限": "Waiting for your write approval", "上级已答复": "Parent replied",
+    "你已允许写入": "You allowed writing", "你选择了只读运行": "You chose read-only",
+    "自动化调度": "Auto-dispatcher", "(未知)": "(unknown)",
+    "等待 Codex 限额数据": "Waiting for Codex limit data",
+    "没有官方查询接口，请在 agy 里输入 /usage 查看": "No official query API; type /usage in agy to see it",
+    "使用 Codex 后更新": "Updates after you use Codex",
+    "打开 Claude Code 命令行窗口后每分钟更新（桌面版不会推送）": "Updates every minute after you open a Claude Code command-line window (the desktop app does not push)",
+
+    // ---- 历史 / 成本
+    "已完成的调用": "Completed calls", "按职责/平台/agent 过滤": "Filter by role / platform / agent",
+    "进行中": "In progress", "职责": "Responsibility", "等审批": "Awaiting approval", "取消": "Cancel",
+    "完成时间": "Finished at", "调用关系": "Call chain", "用时": "Duration", "完成了什么": "Outcome",
+    "还没有已完成的调用": "No completed calls yet",
+    "成本对比（近 7 天）": "Cost comparison (last 7 days)",
+    "（只算已结束的调用；「无数据」= 拿不到 token 的调用数，「自报」= 子 agent 自己报的）": "(finished calls only; “No data” = calls whose tokens could not be read, “Self-reported” = reported by the sub-agent itself)",
+    "平台": "Platform", "调用": "Calls", "成功 / 失败": "Success / failed", "平均": "Avg", "无数据": "No data", "自报": "Self-reported",
+    "平均耗时": "Avg time", "总耗时": "Total time",
+    "近 7 天还没有已结束的调用。": "No finished calls in the last 7 days.",
+    "确定取消这个调用？子 agent 会被终止。": "Cancel this call? The sub-agent will be terminated.",
+
+    // ---- 工作串页
+    "概况": "Overview",
+    "处理人工作量": "Handler workload", "（派单次数，含已结案）": "(dispatch counts, including closed)",
+    "各阶段的工作串": "Streams by stage", "（未结案的工作串现在停在哪）": "(where open streams are right now)",
+    "正在处理 / 排队中": "In progress / queued", "还没到": "Not reached",
+    "↺ 退回修改的轮数　· 节点下方是这一步的处理人，×N 表示派了几次": "↺ number of fix rounds · below each node is the handler of that step, ×N = number of dispatches",
+    "表格视图（同样的数据，便于复制和读屏）": "Table view (same data, easy to copy and screen-read)",
+    "处理中 / 排队": "Processing / queued", "今天完成": "Done today", "今天工作串花的 token": "Tokens spent by today's streams",
+    "还没有数据": "No data yet",
+    "未结案": "Open", "已结案": "Closed out",
+    "按标题、项目、处理人搜索": "Search title, project, handler",
+    "agent 处理": "Agent work", "AgentHub 检查": "AgentHub checks", "没通过 / 失败": "Not passed / failed",
+    "这个筛选下没有工作串。可以在控制台里提交一个意见或改代码请求。": "No work streams under this filter. You can submit feedback or a code change request in the console.",
+    "当前阶段": "Current stage", "处理人": "Handlers", "进度": "Progress",
+    "你": "You", "处理中…": "in progress",
+    "合并后复检通过": "Post-merge check passed", "复检失败": "Re-check failed", "检查通过": "Check passed", "检查失败": "Check failed",
+    "项目没有配置检查命令，跳过": "No check command configured for the project, skipped",
+    "项目没有配置检查命令，跳过复检": "No check command configured for the project, re-check skipped",
+    "没有匹配的规则，请你决定怎么处理": "No matching rule — please decide how to handle it",
+    "没有可用的平台（检查 rules.json 的 tiers 和 agents.json）": "No platform available (check tiers in rules.json and agents.json)",
+    "需要改代码，但工单没有指定项目": "Needs a code change, but the ticket has no project",
+    "agent 认为需要你决定": "The agent thinks this needs your decision",
+    "这张工单不允许改代码": "This ticket is not allowed to change code",
+    "没有可用的写代码平台": "No platform available for coding",
+    "agent 说完成了，但没有任何改动": "The agent said it was done, but made no changes",
+    "找不到要合并的项目或分支": "Cannot find the project or branch to merge",
+    "没有可撤销的合并": "No merge to revert",
+    "上次发布以来没有新合并的工单": "No tickets merged since the last release",
+    "找不到这张工单": "Ticket not found",
+    "请写一句意见": "Please write a note",
+    "这张工单没有改动": "This ticket has no changes",
+    "这个请求已经处理过或已过期": "This request was already handled or has expired",
+    "授权目录必须包含这次请求的工作目录和写入范围": "The grant directory must contain this request's work directory and write scope",
+    "scope 要是 0、1 或 2": "scope must be 0, 1 or 2",
+    "path 必须是绝对路径": "path must be an absolute path",
+    "hours 必须是数字": "hours must be a number",
+    "hours 要在 0 到 168 之间": "hours must be between 0 and 168",
+    "授权不存在或已失效": "Grant does not exist or is no longer valid",
+    "kind 和 title 必填": "kind and title are required",
+    "只有发起这个调用的上级才能取消": "Only the parent that started this call can cancel it",
+    "只有发起这个调用的上级才能答复": "Only the parent that started this call can reply",
+    "reply 不能为空": "reply cannot be empty",
+    "question 不能为空": "question cannot be empty",
+    "tokens 必须是整数": "tokens must be an integer", "tokens 不能为负": "tokens cannot be negative",
+    "子 agent 这一轮还没结束，几秒后再 hub_continue": "The sub-agent's current round has not finished; try hub_continue again in a few seconds",
+    "你没有进行中的调用，不需要 hub_ask；可直接 hub_send 或 hub_done": "You have no call in progress, so hub_ask is not needed; use hub_send or hub_done directly",
+    "控制台取消": "Cancelled from the console"
+  };
+  var CTX = { "step|提交": "Commit" };
+
+  // ---------------------------------------------------------------- 正则模板（整段匹配；g = 递归翻译函数）
+  function lc(s) { return s ? s.charAt(0).toLowerCase() + s.slice(1) : s; }
+  var RULES = [
+    // 时间 / 数量
+    [/^(\d+) 秒$/, "$1 s"],
+    [/^(\d+) 分 (\d+) 秒$/, "$1 m $2 s"],
+    [/^([\d.]+) 小时$/, "$1 h"],
+    [/^([\d.]+) 分$/, "$1 min"],
+    [/^等待 (\S+)$/, "waiting for $1"],
+    [/^(\d+) 字$/, "$1 chars"],
+    [/^(\d+) 次$/, "$1 runs"],
+    [/^(\d+) 条$/, "$1"],
+    [/^剩 (\d+) 分钟$/, "$1 min left"],
+    [/^(\d+) 分钟内不决定就自动取消$/, "Auto-cancels in $1 min if you don't decide"],
+    [/^已 (.+)$/, function (m, g) { return "for " + g(m[1]); }],
+    [/^用时 (.+)$/, function (m, g) { return "Took " + g(m[1]); }],
+    [/^(\d+) 分钟后重置$/, "resets in $1 min"],
+    [/^(\d+) 小时 (\d+) 分后重置$/, "resets in $1 h $2 min"],
+    [/^(.+) 重置$/, "resets $1"],
+    [/^排队 (\d+)$/, "queued $1"],
+    [/^来自 (.+)$/, function (m, g) { return "from " + g(m[1]); }],
+    [/^可被调用（桥接）：(.+)$/, function (m, g) { return "Callable (bridge): " + g(m[1]); }],
+    [/^官方接口 (\d+) 分钟没有更新$/, "Official API has not updated for $1 min"],
+    [/^(\d+) 分钟前的数据$/, "data from $1 min ago"],
+    [/^(\d+) 小时前的数据$/, "data from $1 h ago"],
+    [/^最近一次查询失败（(.+)），显示的是上次成功的余额$/, "Last query failed ($1); showing the last successful balance"],
+    [/^(.+) 提出$/, "asked at $1"],
+    [/^派单 (\d+) 次$/, "$1 runs"],
+    [/^退回 (\d+) 轮$/, "$1 fix rounds"],
+    [/^(\S+) token$/, "$1 tokens"],
+    [/^(.+) 的团队$/, "$1 team"],
+    [/^(.+) 调用 (.+)$/, "$1 calls $2"],
+    [/^进度 (\d+)%$/, "Progress $1%"],
+    [/^各平台 token 占比，总计 (\d+)$/, "Token share by platform, total $1"],
+    [/^(.+)：([\d,]+) token（([\d.]+)%）$/, "$1: $2 tokens ($3%)"],
+    [/^(\(\d+\) )(.+)$/, function (m, g) { return m[1] + g(m[2]); }],
+    [/^⚠ (.+)$/, function (m, g) { return "⚠ " + g(m[1]); }],
+    [/^([!×✓]) (.+)$/, function (m, g) { return m[1] + " " + g(m[2]); }],
+    [/^：(.+)$/, function (m, g) { return ": " + g(m[1]); }],
+    [/^正在(.+)$/, function (m, g) { return "working on " + lc(g(m[1])); }],
+    [/^排队等待(.*)$/, function (m, g) { return m[1] ? "Queued for " + lc(g(m[1])) : "Queued"; }],
+    [/^处理人：(.+)（(\d+) 次）$/, "Handler: $1 ($2 runs)"],
+    [/^处理人：(.+)（处理中）$/, "Handler: $1 (in progress)"],
+    [/^时间：(.+)$/, "Time: $1"],
+    [/^等你决定：(.*)$/, function (m, g) { return "Waiting for you: " + g(m[1]); }],
+    [/^失败：(.*)$/, function (m, g) { return "Failed: " + g(m[1]); }],
+    // 提示 / 结果
+    [/^已提交：(.+)$/, "Submitted: $1"],
+    [/^和已有工单重复，已计数（第 (\d+) 次）$/, "Duplicate of an existing ticket; counted (#$1)"],
+    [/^提交失败：(.*)$/, "Submit failed: $1"],
+    [/^已打 tag (\S+)$/, "Tagged $1"],
+    [/^已推送：(.*)$/, function (m, g) { return "Pushed: " + (m[1] === "完成" ? "done" : m[1]); }],
+    [/^发布失败：(.*)$/, function (m, g) { return "Release failed: " + g(m[1]); }],
+    [/^推送失败：(.*)$/, function (m, g) { return "Push failed: " + g(m[1]); }],
+    // 服务端错误
+    [/^这个调用已结束（(.+)），无需取消$/, "This call has already finished ($1); nothing to cancel"],
+    [/^这个调用现在是 (\S+)，不是 waiting_for_parent，不需要答复$/, "This call is now $1, not waiting_for_parent; no reply needed"],
+    [/^未知 call_id (.+)$/, "Unknown call_id $1"],
+    [/^未知 agent_id (.+?)(，先 hub_register)?$/, function (m) { return "Unknown agent_id " + m[1] + (m[2] ? "; call hub_register first" : ""); }],
+    [/^未知 caller_id (.+?)，先 hub_register$/, "Unknown caller_id $1; call hub_register first"],
+    [/^未知 from_id (.+)$/, "Unknown from_id $1"],
+    [/^未知收件人 (.+)$/, "Unknown recipient $1"],
+    [/^未知平台 (\S+?)(，可选 (.*))?$/, function (m) { return "Unknown platform " + m[1] + (m[3] ? "; options: " + m[3] : ""); }],
+    [/^未知项目或路径不存在：(.*)$/, "Unknown project or path does not exist: $1"],
+    [/^未知项目 (\S+)，可选 (.*)$/, "Unknown project $1; options: $2"],
+    [/^未知处理人 (\S+)，可选 (.*)$/, "Unknown handler $1; options: $2"],
+    [/^未知阶段 (.+)$/, "Unknown stage $1"],
+    [/^不接受来源 (.+)$/, "Source not accepted: $1"],
+    [/^来源只能是 (.+)$/, "Source must be one of $1"],
+    [/^cwd 不存在：(.*)$/, "cwd does not exist: $1"],
+    [/^(\S+) 是桥接平台，不支持自定义 check$/, "$1 is a bridge platform and does not support custom checks"],
+    [/^(\S+) 的桥接不在线：请先打开 (\S+) 并启用 AgentHub 桥接(.*)$/, "$1 bridge is offline: open $2 and enable the AgentHub bridge first$3"],
+    [/^(\S+) 不是桥接平台$/, "$1 is not a bridge platform"],
+    [/^调用层数超过 (\d+)，请自己完成或交回上级$/, "Call depth exceeds $1; finish it yourself or hand it back to the parent"],
+    [/^正文超过 (\d+) 字，请精简或写进文件后给路径$/, "Body exceeds $1 characters; shorten it or write it to a file and send the path"],
+    [/^消息超过 (\d+) 字，请只发结论，细节写进自己的记录文件后发路径$/, "Message exceeds $1 characters; send only the conclusion and put details in your own notes file"],
+    [/^事件链已有 (\d+) 层，为防止循环不再生成新工单，请在结论里写明$/, "The event chain is already $1 levels deep; no new ticket is created to avoid loops, please state it in the conclusion"],
+    [/^写入范围与 (\S+)（(.*?)）冲突：(.*)，请等它结束或缩小范围$/, "Write scope conflicts with $1 ($2): $3. Wait for it to finish or narrow the scope"],
+    [/^现在不能做「(.*?)」，可选：(.*)$/, function (m, g) { return "Cannot do “" + m[1] + "” now; available: " + (m[2] === "无" ? "none" : m[2]); }],
+    [/^action 只能是 (.+)$/, "action must be one of $1"],
+    [/^status 只能是 (.+)$/, "status must be one of $1"],
+    [/^outcome 只能是 (.+)$/, "outcome must be one of $1"],
+    [/^仓库当前在 (\S+) 分支，请先切回 (\S+) 再合并$/, "The repo is on branch $1; switch back to $2 before merging"],
+    [/^仓库里有没提交的改动，请先提交或暂存（git stash）再合并$/, "The repo has uncommitted changes; commit or stash (git stash) before merging"],
+    [/^合并冲突，已放弃这次合并：([\s\S]*)$/, "Merge conflict, merge aborted: $1"],
+    [/^tag 名不合法：(.*)$/, "Invalid tag name: $1"],
+    [/^推送超时（(\d+) 秒）$/, "Push timed out ($1 s)"],
+    [/^无法运行 git：(.*)$/, "Cannot run git: $1"],
+    [/^git (\S+) 失败$/, "git $1 failed"],
+    // 工单步骤 / 原因（automation）
+    [/^重复事件（来源 (.+)），只计数不派单$/, "Duplicate event (source $1); counted only, not dispatched"],
+    [/^规则 (\S+)$/, "rule $1"],
+    [/^第 (\d+) 次重派：(.*)$/, function (m, g) { return "Re-dispatch #" + m[1] + ": " + g(m[2]); }],
+    [/^重派 (\d+) 次仍未成功：(.*)$/, function (m, g) { return "Still failing after " + m[1] + " re-dispatches: " + g(m[2]); }],
+    [/^退回修改 (\d+) 轮后仍未通过：(.*)$/, function (m, g) { return "Still failing after " + m[1] + " fix rounds: " + g(m[2]); }],
+    [/^退回修改（第 (\d+) 轮）：(.*)$/, function (m, g) { return "Sent back for changes (round " + m[1] + "): " + g(m[2]); }],
+    [/^已经派了 (\d+) 次 agent，达到上限$/, "Already dispatched agents $1 times, limit reached"],
+    [/^已用 (\d+) token，超出预算 (\d+)$/, "Used $1 tokens, over the budget of $2"],
+    [/^需要改代码，但规则 (\S+) 只允许只读$/, "Needs a code change, but rule $1 is read-only"],
+    [/^新建分支 (.+)$/, "New branch $1"],
+    [/^没有和作者（(.*)）不同的审查平台$/, "No review platform different from the author ($1)"],
+    [/^规则 (\S+) 允许自动合并$/, "rule $1 allows auto-merge"],
+    [/^检查和审查都通过了，等你决定是否合并分支 (.+)$/, "Checks and review both passed; waiting for you to decide whether to merge branch $1"],
+    [/^合并失败：(.*)$/, function (m, g) { return "Merge failed: " + g(m[1]); }],
+    [/^撤销失败：(.*)$/, function (m, g) { return "Revert failed: " + g(m[1]); }],
+    [/^已合并进本地 (\S+)：(\S+)$/, "Merged into local $1: $2"],
+    [/^已合并 (\S+)，复检通过$/, "Merged $1, re-check passed"],
+    [/^已合并 (\S+)$/, "Merged $1"],
+    [/^合并 (\S+) 之后主分支复检没通过，要撤销这次合并吗？$/, "The main branch re-check failed after merging $1. Revert this merge?"],
+    [/^已撤销合并 (\S+)，新提交 (\S+)$/, "Reverted merge $1, new commit $2"],
+    [/^合并已撤销（(\S+)）$/, "Merge reverted ($1)"],
+    [/^你选择了「(.*?)」(?:：(.*))?$/, function (m, g) { return "You chose “" + g(m[1]) + "”" + (m[2] ? ": " + m[2] : ""); }],
+    [/^你结案了(?:：(.*))?$/, function (m) { return "Closed by you" + (m[1] ? ": " + m[1] : ""); }],
+    [/^AgentHub 内部错误：(.*)$/, "AgentHub internal error: $1"]
+  ];
+  // 切段之后的通用规则：「键：值」「文字（补充）」
+  function generic(s, g) {
+    var m = /^([^：]{1,40})：([\s\S]*)$/.exec(s);
+    if (m) {
+      var k = g(m[1]);
+      if (!HAN.test(k)) return k + ": " + g(m[2]);
+    }
+    m = /^([^（]*)（([^）]*)）([\s\S]*)$/.exec(s);
+    if (m) {
+      var a = m[1] ? g(m[1]) : "", b = g(m[2]), c = m[3] ? g(m[3]) : "";
+      var r = a + (a ? " " : "") + "(" + b + ")" + c;
+      if (r !== s) return r;
+    }
+    return null;
+  }
+  var INLINE = [[/(\d) 元/g, "$1 CNY"]];
+
+  function one(s, ctx) {
+    if (!HAN.test(s)) return s;
+    var k = ctx ? ctx + "|" + s : null;
+    if (k && Object.prototype.hasOwnProperty.call(CTX, k)) return CTX[k];
+    if (Object.prototype.hasOwnProperty.call(DICT, s)) return DICT[s];
+    var i, m;
+    for (i = 0; i < RULES.length; i++) {
+      m = RULES[i][0].exec(s);
+      if (!m) continue;
+      var f = RULES[i][1];
+      return typeof f === "string" ? s.replace(RULES[i][0], f) : f(m, one);
+    }
+    var parts = s.split(/(\s*[·，、]\s*)/);
+    if (parts.length > 1) {
+      var changed = false;
+      var joined = parts.map(function (p, j) {
+        if (j % 2 === 0) { var o = one(p); if (o !== p) changed = true; return o; }
+        return /[，、]/.test(p) ? ", " : p;
+      }).join("");
+      return changed ? joined : s;
+    }
+    var gen = generic(s, one);
+    if (gen != null) return gen;
+    for (i = 0; i < INLINE.length; i++) s = s.replace(INLINE[i][0], INLINE[i][1]);
+    return s;
+  }
+  function tr(s, ctx) {
+    if (lang !== "en" || typeof s !== "string" || !HAN.test(s)) return s;
+    var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(s);
+    if (!m[2]) return s;
+    var core = m[2];
+    var out = core.indexOf("\n") >= 0 ? core.split("\n").map(function (l) { return one(l, ctx); }).join("\n") : one(core, ctx);
+    return m[1] + out + m[3];
+  }
+
+  // ---------------------------------------------------------------- DOM 翻译
+  var SKIP = '[translate="no"],.raw,script,style,noscript,pre.diff';
+  var ATTRS = ["placeholder", "title", "aria-label", "value"];
+  function skipped(el) { return !!(el && el.closest && el.closest(SKIP)); }
+  function fixText(nd) {
+    var v = nd.nodeValue;
+    if (!v || !HAN.test(v)) return;
+    if (skipped(nd.parentElement) || (nd.parentElement && nd.parentElement.tagName === "TEXTAREA")) return;
+    var o = tr(v);
+    if (o !== v) nd.nodeValue = o;
+  }
+  function fixAttr(el, name) {
+    if (!el.hasAttribute || !el.hasAttribute(name)) return;
+    if (name === "value" && !(el.tagName === "INPUT" && /^(button|submit|reset)$/i.test(el.type))) return;
+    var v = el.getAttribute(name);
+    if (!v || !HAN.test(v)) return;
+    var o = tr(v);
+    if (o !== v) el.setAttribute(name, o);
+  }
+  function walk(n) {
+    if (n.nodeType === 3) { fixText(n); return; }
+    if (n.nodeType !== 1 || n.matches(SKIP)) return;
+    for (var i = 0; i < ATTRS.length; i++) fixAttr(n, ATTRS[i]);
+    for (var c = n.firstChild; c; c = c.nextSibling) walk(c);
+  }
+  function process(n) {
+    if (n.nodeType === 3) fixText(n);
+    else if (n.nodeType === 1 && !skipped(n.parentElement)) walk(n);
+  }
+
+  var I18N = {
+    lang: lang,
+    loc: lang === "en" ? "en-US" : "zh-CN",
+    t: tr,
+    set: function (l) { try { localStorage.setItem(KEY, l === "en" ? "en" : "zh"); } catch (e) {} },
+    toggle: function () { I18N.set(lang === "en" ? "zh" : "en"); location.reload(); }
+  };
+  window.I18N = I18N;
+
+  function setupButtons() {
+    document.querySelectorAll("[data-lang-btn]").forEach(function (b) {
+      b.setAttribute("translate", "no");
+      b.textContent = lang === "en" ? "中文" : "English";
+      b.title = lang === "en" ? "切换到中文" : "Switch to English";
+    });
+  }
+  document.addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest("[data-lang-btn]")) I18N.toggle();
+  });
+
+  function init() {
+    setupButtons();
+    if (lang !== "en") return;
+    document.documentElement.lang = "en";
+    walk(document.documentElement);
+    new MutationObserver(function (muts) {
+      for (var i = 0; i < muts.length; i++) {
+        var m = muts[i];
+        if (m.type === "childList") m.addedNodes.forEach(process);
+        else if (m.type === "characterData") fixText(m.target);
+        else if (m.type === "attributes" && !skipped(m.target)) fixAttr(m.target, m.attributeName);
+      }
+    }).observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
+})();
