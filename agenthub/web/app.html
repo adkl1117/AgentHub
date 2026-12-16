@@ -30,6 +30,10 @@
   .foot { font-size: 11px; color: var(--side-mute); padding: 10px; }
   .foot::before { content: "●"; color: #6aabf1; margin-right: 6px; }
   .foot.off::before { color: #dc3c3d; }
+  .apb { margin: 8px 0 6px; padding: 6px 10px; border-radius: 9px; background: var(--warn); color: #0b0b0b; font-size: 12px; font-weight: 600;
+         text-decoration: none; display: block; }
+  .apb[hidden] { display: none; }
+  nav a.apb:hover { background: #ffc844; }
   .langbtn { align-self: flex-start; margin: 0 10px; font: inherit; font-size: 12px; padding: 2px 12px; border-radius: 99px; cursor: pointer;
              color: var(--side-ink); background: transparent; border: 1px solid var(--side-mute); }
   .langbtn:hover { background: var(--side2); }
@@ -51,6 +55,7 @@
   <div class="grp">交付</div>
   <a href="#release" data-v="release"><span class="ic">⇪</span>发布与推送</a>
   <div id="plays"></div>
+  <a class="apb" id="apb" href="#decide" hidden title="远程托管中：勾选的请求自动通过，点这里查看或结束"></a>
   <button class="langbtn" id="langbtn" data-lang-btn translate="no" style="margin-top:auto">English</button>
   <div class="foot" id="foot">连接中…</div>
 </nav>
@@ -75,6 +80,10 @@ async function tick() {
     const d = (s.decisions || []).length + (s.write_requests || []).length;
     const nd = document.getElementById("n-decide"); nd.textContent = d; nd.classList.toggle("hot", d > 0);
     document.getElementById("n-flow").textContent = (s.tickets || []).filter(t => !["done", "closed"].includes(t.status)).length;
+    const ap = s.autopilot || {}, apb = document.getElementById("apb");
+    apb.hidden = !ap.active;
+    if (ap.active) { const tm = Math.max(1, Math.ceil(ap.left_sec / 60)), h = Math.floor(tm / 60), m = tm % 60;
+      apb.textContent = "托管中 · " + (h ? `剩 ${h} 小时 ${m} 分` : `剩 ${m} 分钟`); }
     document.getElementById("n-agents").textContent = (s.agents || []).filter(a => a.active).length;
     document.title = (d ? `(${d}) ` : "") + "AgentHub 控制台";
     const P = (s.project_state || []).filter(p => p.play);

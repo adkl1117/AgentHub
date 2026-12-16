@@ -48,17 +48,20 @@
                 color: var(--pc, var(--muted)); border: 2px solid var(--pc, var(--muted)); }
 
   /* 指挥关系：嵌套包含图 */
-  .region { position: relative; border-radius: 18px; padding: 30px 12px 12px; margin: 0 0 12px;
+  .region { border-radius: 18px; padding: 7px 12px 12px; margin: 0 0 12px;
             background: color-mix(in srgb, var(--pc) 9%, var(--panel));
             border: 2px solid color-mix(in srgb, var(--pc) 55%, var(--panel)); }
-  .region .region { border-radius: 14px; margin: 10px 0 0; padding: 26px 10px 10px;
+  .region .region { border-radius: 14px; margin: 10px 0 0; padding: 6px 10px 10px;
                     background: color-mix(in srgb, var(--pc) 13%, var(--panel)); border-style: solid; border-width: 1.5px; }
-  .region > .label { position: absolute; top: 7px; left: 12px; right: 10px; display: flex; gap: 6px; align-items: center;
-                     font-size: 13px; white-space: nowrap; overflow: hidden; }
+  .region > .label { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-bottom: 4px; font-size: 13px; }
   .region > .label b { color: var(--pc); }
   .region > .resp { font-size: 13px; }
   .region > .meta { font-size: 11px; color: var(--muted); }
   .region.waiting { border-style: dashed; }
+  .model-tag { display: inline-block; max-width: 100%; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px;
+               background: var(--panel); color: var(--ink); font-size: 11px; font-weight: 400; vertical-align: middle;
+               white-space: normal; overflow-wrap: anywhere; }
+  .model-missing { color: var(--muted); }
   .crown { font-size: 11px; font-weight: 700; color: #1d1d1b; background: var(--pc); padding: 1px 8px; border-radius: 99px; }
   /* 历史表里的小号嵌套关系 */
   .nest { display: inline-flex; align-items: center; gap: 5px; padding: 2px 3px 2px 9px; border-radius: 99px; font-size: 12px;
@@ -117,8 +120,8 @@
   .limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; padding: 12px 28px 0; }
   @media (min-width: 1100px) { .limits { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
   .lim { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
-  .lim h3 { margin: 0 0 6px; font-size: 13px; display: flex; gap: 8px; align-items: center; }
-  .lim h3 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--pc); }
+  .lim h3 { margin: 0 0 6px; font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+  .lim h3 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--pc); }
   .lim .row { display: grid; grid-template-columns: 44px 1fr 46px; gap: 8px; align-items: center; font-size: 12px; margin: 4px 0; }
   .lim .bar { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
   .lim .bar i { display: block; height: 100%; background: var(--pc); border-radius: 99px; }
@@ -135,8 +138,10 @@
        border-bottom: 1px solid var(--line); white-space: nowrap; }
   td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   td.sum { max-width: 420px; }
-  .filter { float: right; font-size: 12px; }
-  .filter input { font: inherit; padding: 2px 6px; border: 1px solid var(--line);
+  td.sum, .bubble { overflow-wrap: anywhere; }
+  .call-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+  .filter { width: min(340px, 100%); font-size: 12px; }
+  .filter input { width: 100%; font: inherit; padding: 2px 6px; border: 1px solid var(--line);
                   background: var(--bg); color: var(--ink); border-radius: 6px; }
 
   /* 自动化工单 */
@@ -198,6 +203,17 @@
   .card.w .acts button.allow { background: var(--bad); border-color: var(--bad); color: #fff; }
   html[lang=en] .card.w dl { grid-template-columns: 88px 1fr; }
   html[lang=en] h2 .mono { font-family: inherit; font-weight: 400; }
+  .ap { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin-bottom: 10px; font-size: 12px; color: var(--muted); }
+  .ap.on { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 9%, var(--panel)); }
+  .ap .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .ap b.t { color: var(--ink); font-size: 13px; }
+  .ap.on b.t::before { content: "●"; color: var(--warn); margin-right: 6px; }
+  .ap label { white-space: nowrap; cursor: pointer; }
+  .ap .go { font: inherit; font-size: 12px; padding: 2px 12px; border-radius: 99px; cursor: pointer; border: 1px solid var(--ink); background: var(--ink); color: var(--panel); }
+  .ap .left { color: var(--ink); font-weight: 600; }
+  .ap ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 132px; overflow: auto; }
+  .ap li { display: flex; gap: 8px; padding: 1px 0; } .ap li .k { color: var(--ink); white-space: nowrap; }
+  .ap .err { color: var(--bad); }
   .wpolicy { font-size: 12px; color: var(--muted); }
   .wpolicy b { color: var(--ink); }
   .opmsg { font-size: 12px; margin-top: 6px; white-space: pre-wrap; }
@@ -222,6 +238,7 @@
   <section class="wide" id="decide-sec" data-view="decide">
     <div class="decide-head"><h2 style="margin:0">待你决定 <span class="mono">（你的决定会记进工单，然后送回队列继续）</span></h2>
       <span class="sp"></span><button class="btn2" id="notify">开启桌面提醒</button></div>
+    <div class="ap" id="ap"></div>
     <div class="wpolicy" id="wpolicy"></div>
     <div id="wcards" class="wcards"></div>
     <div class="wpolicy" id="grants" style="margin-top:6px"></div>
@@ -267,8 +284,8 @@
     <div id="costs"></div>
   </section>
   <section class="wide" data-view="agents">
-    <h2>已完成的调用
-      <span class="filter"><input id="q" placeholder="按职责/平台/agent 过滤"></span>
+    <h2 class="call-heading">已完成的调用
+      <span class="filter"><input id="q" placeholder="按职责、平台、agent、模型或思考强度过滤"></span>
     </h2>
     <div id="calls"></div>
   </section>
@@ -314,14 +331,19 @@ function rootOf(id, A) { let a = A[id], guard = 0; while (a && a.parent_id && A[
 function isAncestor(up, id, A) { let a = A[id], guard = 0; while (a && a.parent_id && guard++ < 10) { if (a.parent_id === up) return true; a = A[a.parent_id]; } return false; }
 
 const PVAR = p => p === "codex-deepseek" ? "deepseek" : p;
-function renderChain(s, A) {
+const modelTag = (data, showMissing = false) => I18N.modelTag(data, esc, showMissing);
+function agentModelTag(agent, call) {
+  if (agent.role === "sub" || call) return modelTag(call, true);
+  return modelTag({ ...agent, model_source: "self_reported", effort_source: "self_reported" });
+}
+function renderChain(s, latestCall) {
   const active = s.agents.filter(a => a.active);
   const kids = {};
   active.forEach(a => { if (a.parent_id) (kids[a.parent_id] ||= []).push(a); });
   const ids = new Set(active.map(a => a.id));
   const roots = active.filter(a => !a.parent_id || !ids.has(a.parent_id));
   const region = a => `<div class="region c-${esc(a.platform)} ${a.status === "waiting" ? "waiting" : ""}">
-      <div class="label"><b>${esc(pname(a.platform))}</b>${a.role === "main" ? `<span class="crown">主控</span>` : ""}${tag(a.status)}</div>
+      <div class="label"><b>${esc(pname(a.platform))}</b>${a.role === "main" ? `<span class="crown">主控</span>` : ""}${tag(a.status)}${agentModelTag(a, latestCall.get(a.id))}</div>
       <div class="resp" translate="no">${esc(a.platform === "agenthub" ? I18N.t(a.responsibility) : a.responsibility)}</div>
       <div class="meta mono"><span translate="no">${esc(a.id)}</span> · 已 ${dur(a.started_at, s.now)}${a.note ? ` · ${esc(a.note)}` : ""}</div>
       ${(kids[a.id] || []).map(region).join("")}
@@ -330,7 +352,7 @@ function renderChain(s, A) {
     : `<div class="empty">现在没有 agent 在工作</div>`;
 }
 
-function renderChat(s, A) {
+function renderChat(s, A, latestCall, callsById) {
   const roots = [...new Set(s.comms.map(c => rootOf(c.from_id, A)))].filter(id => A[id]);
   document.getElementById("chips").innerHTML = [["", "全部"]].concat(roots.map(id => [id, `${esc(pname(A[id].platform))} 的团队 · <span translate="no">${esc(A[id].platform === "agenthub" ? I18N.t(A[id].responsibility) : A[id].responsibility.slice(0, 12))}</span>`]))
     .map(([id, l]) => `<button class="chip ${team === id ? "on" : ""}" data-team="${esc(id)}">${id ? l : esc(l)}</button>`).join("");
@@ -342,13 +364,15 @@ function renderChat(s, A) {
     const f = A[c.from_id] || { platform: c.from_id === "agenthub" ? "agenthub" : "", id: c.from_id }, to = A[c.to_id] || { platform: "", id: c.to_id };
     const dir = isAncestor(c.from_id, c.to_id, A) ? "down" : isAncestor(c.to_id, c.from_id, A) ? "up" : "peer";
     const dl = { down: "▼ 下达", up: "▲ 汇报", peer: "↔ 平级" }[dir];
+    const call = callsById.get(c.call_id) || (c.call_id && c.model !== undefined ? c : undefined);
+    const senderCall = (c.kind !== "call" ? call : undefined) || latestCall.get(c.from_id);
     let text;
-    if (c.kind === "call") text = `<span class="k">派活：</span><span translate="no">${esc(c.responsibility || "")}</span>`;
+    if (c.kind === "call") text = `<span class="k">派活：</span>${modelTag(call || latestCall.get(c.to_id), true)} <span translate="no">${esc(c.responsibility || "")}</span>`;
     else if (c.kind === "result") text = `<span class="k">交回结果</span> ${tag(c.call_status || "done")}<br><span translate="no">${esc(c.summary || "")}</span>`;
     else text = `<span class="k">传话</span> <span class="hint">· ${I18N.t(c.chars + " 字")} · ${I18N.t("内容已由对方读取，平台不留存")}</span>`;
     const d = day(c.at), sep = d !== lastDay ? `<div class="daysep">${d}</div>` : ""; lastDay = d;
     return `${sep}<div class="msg ${dir === "up" ? "up" : dir} c-${esc(f.platform)}">${avatar(f)}
-      <div class="body"><div class="head"><b>${esc(pname(f.platform) || f.id)}</b><span class="mono" translate="no">${esc(f.id)}</span>
+      <div class="body"><div class="head"><b>${esc(pname(f.platform) || f.id)}</b><span class="mono" translate="no">${esc(f.id)}</span>${agentModelTag(f, senderCall)}
         <span class="dir ${dir}">${dl}</span><span>→ ${esc(pname(to.platform) || to.id)}</span><span class="mono">${hm(c.at)}</span></div>
         <div class="bubble">${text}</div></div></div>`;
   }).join("") : `<div class="empty">还没有沟通记录</div>`;
@@ -399,7 +423,8 @@ function renderLimits(s) {
     let warning = "";
     if (v.live && v.age > 180) warning = `官方接口 ${mins} 分钟没有更新`;
     if (!v.live && v.age > 120) warning = `${mins < 60 ? mins + " 分钟" : Math.floor(mins / 60) + " 小时"}前的数据 · ${v.hint}`;
-    return `<div class="lim c-${p}"><h3><span class="dot"></span>${name}${src}</h3>
+    const plan = p === "codex" && v.plan ? `<span class="rs">套餐 <span translate="no">${esc(v.plan)}</span></span>` : "";
+    return `<div class="lim c-${p}"><h3><span class="dot"></span>${name}${plan}${src}</h3>
       ${body || `<div class="hint">${esc(v.hint || "暂无数据")}</div>`}${warning ? `<div class="rs old">⚠ ${esc(warning)}</div>` : ""}${bridge}</div>`;
   };
   const q = s.quota?.deepseek;
@@ -444,7 +469,7 @@ function renderWrites(s) {
     <h3>请求写文件：<span translate="no">${esc(w.responsibility)}</span></h3>
     <div class="who"><span class="c-${esc(w.caller_platform)}"><b>${esc(pname(w.caller_platform))}</b></span>
       <span class="q mono" translate="no">${esc(w.caller_id)}</span> 想派 <span class="c-${esc(w.platform)}"><b>${esc(pname(w.platform))}</b></span>
-      <span class="q mono" translate="no">${esc(w.sub_agent_id)}</span>${w.model ? ` <span class="q">模型 <span translate="no">${esc(w.model)}</span></span>` : ""}</div>
+      <span class="q mono" translate="no">${esc(w.sub_agent_id)}</span> ${modelTag(w, true)}</div>
     <dl><dt>上级职责</dt><dd translate="no">${esc(w.caller_resp)}</dd>
         <dt>工作目录</dt><dd class="mono" translate="no">${esc(w.cwd)}</dd>
         <dt>写入范围</dt><dd class="mono" translate="no">${(w.write_paths || []).map(esc).join("<br>")}</dd>
@@ -459,6 +484,52 @@ function renderWrites(s) {
       <button data-w="deny" title="不启动这个子 agent，上级会收到「已拒绝」">拒绝</button></div>
     <div class="err"></div></div>`).join("");
 }
+// ---- 远程托管模式
+const APSCOPE = { write: "写权限请求", merge: "批准合并（复检没过自动撤销）", retry: "失败工单自动重试一次" };
+const APKIND = { write: "允许写入", merge: "批准合并", revert: "撤销合并", retry: "重试", switch: "换个 agent 重试",
+                 start: "托管开启", renew: "托管调整", end: "托管结束" };
+let apKey = null;
+function apLeft(sec) { const tm = Math.max(1, Math.ceil(sec / 60)), h = Math.floor(tm / 60), m = tm % 60;
+  return h ? `剩 ${h} 小时 ${m} 分` : `剩 ${m} 分钟`; }
+function apLine(x) {
+  const k = `<span class="k">${esc(APKIND[x.kind] || x.kind)}</span>`;
+  if (x.kind === "start" || x.kind === "renew")
+    return `${k}<span>${esc(x.ref)} 小时</span><span>${x.summary.split(",").map(c => esc(APSCOPE[c] || c)).join("、")}</span>`;
+  if (x.kind === "end") return `${k}<span>${x.ref === "expired" ? "到期，恢复人工审批" : "你手动结束了"}</span>`;
+  return `${k}<span translate="no">${esc(x.summary)}</span><span class="mono" translate="no">${esc(x.ref)}</span>`;
+}
+function renderAutopilot(s) {
+  const a = s.autopilot; if (!a) return;
+  const el = document.getElementById("ap");
+  const key = [a.active, a.until, a.scopes.join(), (a.log[0] || {}).at].join("|");
+  if (key === apKey) { const l = el.querySelector(".left"); if (l && a.active) l.textContent = apLeft(a.left_sec); return; }
+  if (el.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
+  apKey = key;
+  const hours = `<select class="aph" title="托管时长">${[1, 2, 4, 8, 12, 24].map(h => `<option value="${h}"${h === 4 ? " selected" : ""}>${h} 小时</option>`).join("")}</select>`;
+  const checks = Object.entries(APSCOPE).map(([k, l]) => `<label><input type="checkbox" class="aps" value="${k}"${!a.active || a.scopes.includes(k) ? " checked" : ""}> ${l}</label>`).join("");
+  const log = a.log.length ? `<ul>${a.log.slice(0, 12).map(x => `<li><span class="mono">${hm(x.at)}</span>${apLine(x)}</li>`).join("")}</ul>` : "";
+  el.className = "ap" + (a.active ? " on" : "");
+  el.innerHTML = a.active
+    ? `<div class="row"><b class="t">远程托管中</b><span class="left">${apLeft(a.left_sec)}</span><span>到 ${hm(a.until)} 结束</span>
+         <span>已自动处理 ${a.handled} 项</span><span class="sp" style="flex:1"></span>
+         ${hours}<button class="btn2" data-ap="renew" title="从现在起重新计时">重新计时</button>
+         <button class="btn2 arm" data-ap="stop">结束托管</button></div>
+       <div class="row" style="margin-top:4px">自动通过：${checks}</div>
+       <div>始终留给你：发布、推送、结案、退回修改、转为改代码、agent 明确要你判断的事、合并失败。</div>${log}<div class="err"></div>`
+    : `<div class="row"><b class="t">远程托管</b><span>关着。不在电脑前时打开：在设定时间内，下面勾选的请求按默认选项自动通过，到期自动恢复人工审批。</span></div>
+       <div class="row" style="margin-top:4px">${hours}${checks}<button class="go" data-ap="start">开启托管</button></div>${log}<div class="err"></div>`;
+}
+document.getElementById("ap").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-ap]"); if (!b) return;
+  const el = document.getElementById("ap"), err = el.querySelector(".err");
+  if (b.dataset.ap === "stop" && !confirm(I18N.t("结束托管？之后的请求会重新等你审批。"))) return;
+  b.disabled = true;
+  const d = b.dataset.ap === "stop" ? await post("/api/autopilot/stop", {})
+    : await post("/api/autopilot", { hours: Number(el.querySelector(".aph").value),
+                                    scopes: [...el.querySelectorAll(".aps:checked")].map(x => x.value) });
+  if (d.error) { err.textContent = d.error; b.disabled = false; return; }
+  apKey = null; tick();
+});
 const notes = {};
 function renderDecisions(s) {
   const D = s.decisions || [];
@@ -532,8 +603,8 @@ async function loadDetail() {
   el.innerHTML = `<div class="detail"><b translate="no">${esc(d.title)}</b> <span class="mono" translate="no">${esc(d.trace_id)}</span>
     ${d.branch ? `<div class="q">分支 <span class="mono" translate="no">${esc(d.branch)}</span> · <span translate="no">${esc(d.diff_stat || "")}</span>
 </div>` : ""}
-    <ul class="steps">${d.steps.map(x => `<li><span class="mono">${hm(x.at)}</span><span class="k">${esc(I18N.t(STEPK[x.kind] || x.kind, "step"))}</span>
-      <span>${x.stage ? `<span class="q">${esc(STAGE[x.stage] || x.stage)}</span> ` : ""}${x.status ? tag(x.status) + " " : ""}${x.platform ? `<b>${esc(pname(x.platform))}</b> ` : ""}${["run", "review", "check"].includes(x.kind) ? `<span translate="no">${esc(x.summary)}</span>` : esc(x.summary)}${x.ref && x.kind === "check" ? ` <span class="q mono" translate="no">${esc(x.ref)}</span>` : ""}</span></li>`).join("")}</ul>
+    <ul class="steps">${d.steps.map(x => `<li><span class="mono">${hm(x.at)}</span><span class="k">${esc(I18N.t(x.kind === "decision" && x.agent_id === "autopilot" ? "托管自动" : STEPK[x.kind] || x.kind, "step"))}</span>
+      <span>${x.stage ? `<span class="q">${esc(STAGE[x.stage] || x.stage)}</span> ` : ""}${x.status ? tag(x.status) + " " : ""}${x.platform ? `<b>${esc(pname(x.platform))}</b> ` : ""}${x.model ? modelTag(x) + " " : ""}${["run", "review", "check"].includes(x.kind) ? `<span translate="no">${esc(x.summary)}</span>` : esc(x.summary)}${x.ref && x.kind === "check" ? ` <span class="q mono" translate="no">${esc(x.ref)}</span>` : ""}</span></li>`).join("")}</ul>
     ${d.branch && d.diff_stat ? `<button class="btn2" id="showdiff">查看改动</button>` : ""}</div>`;
   if (keepDiff) el.querySelector(".detail").appendChild(keepDiff);
 }
@@ -548,13 +619,17 @@ async function showDiff() {
 
 function render(s) {
   renderLimits(s);
+  renderAutopilot(s);
   renderWrites(s);
   renderDecisions(s);
   renderProjects(s);
   renderTickets(s);
   const A = Object.fromEntries(s.agents.map(a => [a.id, a]));
-  renderChain(s, A);
-  renderChat(s, A);
+  const callsById = new Map(s.calls.map(c => [c.id, c]));
+  const latestCall = new Map();
+  for (const c of s.calls) if (!latestCall.has(c.callee_id)) latestCall.set(c.callee_id, c);
+  renderChain(s, latestCall);
+  renderChat(s, A, latestCall, callsById);
   const active = s.agents.filter(a => a.active);
   const finishedCalls = s.calls.filter(c => c.status !== "running");
   const done = finishedCalls.filter(c => c.status === "done").length;
@@ -569,23 +644,26 @@ function render(s) {
     + donut((s.tokens || {})[tokRange] || {});
 
   const q = document.getElementById("q").value.trim().toLowerCase();
-  const rows = finishedCalls.filter(c => !q || [c.responsibility, c.platform, pname(c.platform), c.caller_id, c.callee_id, c.summary]
-    .some(x => String(x || "").toLowerCase().includes(q)));
+  const matches = c => !q || [c.responsibility, c.platform, pname(c.platform), c.caller_id, c.callee_id,
+                             c.summary, c.model, c.effort_source === "ignored" ? "" : c.effort]
+    .some(x => String(x || "").toLowerCase().includes(q));
+  const rows = finishedCalls.filter(matches);
   const nest = c => { const p = (A[c.caller_id] || {}).platform || "";
     return `<span class="nest c-${esc(p)}" style="--pc2: var(--${esc(PVAR(c.platform))})" title="${esc(c.caller_id)} 调用 ${esc(c.callee_id)}">
       <b>${esc(pname(p) || c.caller_id)}</b><span class="in">${esc(pname(c.platform))}</span></span>`; };
   const wp = new Set((s.write_requests || []).map(r => r.call_id));
-  const liveCalls = s.calls.filter(c => c.status === "running" || c.status === "waiting_for_parent");
+  const liveCalls = s.calls.filter(c => (c.status === "running" || c.status === "waiting_for_parent") && matches(c));
+  const callResponsibility = c => `<span translate="no">${esc(c.responsibility)}</span><br>${modelTag(c, true)}`;
   const activeHtml = liveCalls.length ? `<table><tr><th>进行中</th><th>职责</th><th>状态</th><th></th></tr>${liveCalls.map(c =>
-    `<tr><td>${nest(c)}</td><td translate="no">${esc(c.responsibility)}</td><td>${wp.has(c.id) ? "等审批" : tag(c.status)}</td>
+    `<tr><td>${nest(c)}</td><td>${callResponsibility(c)}</td><td>${wp.has(c.id) ? "等审批" : tag(c.status)}</td>
      <td><button class="btn2" data-cancel="${esc(c.id)}">取消</button></td></tr>`).join("")}</table>` : "";
   document.getElementById("calls").innerHTML = activeHtml + (rows.length ? `<table>
     <tr><th>完成时间</th><th>调用关系</th><th>职责</th><th>状态</th><th>用时</th><th>token</th><th>完成了什么</th></tr>
     ${rows.map(c => `<tr><td class="mono">${t(c.ended_at)}</td><td>${nest(c)}</td>
-      <td><span translate="no">${esc(c.responsibility)}</span>${c.model ? `<br><span class="q" translate="no">${esc(c.model)}${c.effort ? " · " + esc(c.effort) : ""}</span>` : ""}</td><td>${tag(c.status)}</td><td>${dur(c.started_at, c.ended_at)}</td>
+      <td>${callResponsibility(c)}</td><td>${tag(c.status)}</td><td>${dur(c.started_at, c.ended_at)}</td>
       <td class="mono">${c.tokens == null ? "—" : fmtTok(c.tokens)}</td>
       <td class="sum" translate="no">${esc(c.summary)}</td></tr>`).join("")}</table>`
-    : `<div class="empty">还没有已完成的调用</div>`);
+    : q ? (liveCalls.length ? "" : `<div class="empty">没有匹配的调用</div>`) : `<div class="empty">还没有已完成的调用</div>`);
 }
 
 async function tick() {

@@ -1,5 +1,5 @@
 {
-  "_说明": "每个可被调用的 agent 平台怎么启动。cmd=基础命令，readonly_args/write_args=只读或可写时追加的参数，tail=放在最后的参数。prompt_via=stdin 表示任务从标准输入传入，arg 表示替换 {prompt}。parse=text | json:<字段> | file（读 {outfile}）。 session_from=怎么从输出取会话 id（json:<字段> 或 regex:<正则，第 1 组是 id>），resume=续跑时追加在 cmd 后的参数，resume_cmd=完整的续跑命令模板（其中 {mode_args} 展开成只读/可写参数）；两者配齐才支持 hub_continue 续跑，{session_id} 会被替换。 capabilities={matlab,gpu,network,writable,notes}（hub_agents 展示，hub_call 的 requires 与明确为 false 的能力冲突时直接拒绝）；preflight={cmd,timeout_sec,expect}（hub_preflight 直接运行的预检命令）；model_args/effort_args=传了 model/effort 时追加的参数（{model}/{effort} 会替换，模板里写 {model_args}/{effort_args} 可指定位置）；model_from=从输出取实际模型（json:<点路径> | json-keys:<字段> | regex:<正则>）；models=可选模型列表（仅展示）。 default_model/default_effort=命令行平台在 hub_call 没传 model/effort 时实际使用的值（传给 CLI，hub_agents 会显示）。",
+  "_说明": "每个可被调用的 agent 平台怎么启动。cmd=基础命令，readonly_args/write_args=只读或可写时追加的参数，tail=放在最后的参数。prompt_via=stdin 表示任务从标准输入传入，arg 表示替换 {prompt}。parse=text | json:<字段> | file（读 {outfile}）。 session_from=怎么从输出取会话 id（json:<字段> 或 regex:<正则，第 1 组是 id>），resume=续跑时追加在 cmd 后的参数，resume_cmd=完整的续跑命令模板（其中 {mode_args} 展开成只读/可写参数）；两者配齐才支持 hub_continue 续跑，{session_id} 会被替换。 capabilities={matlab,gpu,network,writable,notes}（hub_agents 展示，hub_call 的 requires 与明确为 false 的能力冲突时直接拒绝）；preflight={cmd,timeout_sec,expect}（hub_preflight 直接运行的预检命令）；model_args/effort_args=传了 model/effort 时追加的参数（{model}/{effort} 会替换，模板里写 {model_args}/{effort_args} 可指定位置）；model_from=从输出取实际模型（json:<点路径> | json-keys:<字段> | regex:<正则>）；effort_from=从 CLI 输出或 Claude 会话取实际思考强度（regex:<正则> | claude-session）；models=可选模型列表（仅展示）。 default_model/default_effort=命令行平台在 hub_call 没传 model/effort 时实际使用的值（传给 CLI，hub_agents 会显示）。",
   "claude": {
     "cmd": [
       "claude",
@@ -33,7 +33,12 @@
       "--model",
       "{model}"
     ],
-    "model_from": "json-keys:modelUsage"
+    "model_from": "json-keys:modelUsage",
+    "effort_args": [
+      "--effort",
+      "{effort}"
+    ],
+    "effort_from": "claude-session"
   },
   "codex": {
     "_说明": "参数已用 codex-cli 0.171 的 codex exec --help 核对：--sandbox、--output-last-message、末尾 '-' 从标准输入读任务；resume_cmd 是续跑用的完整命令（用于 hub_continue）：exec 的选项写在 resume 子命令之前，{mode_args} 处会展开成 readonly_args/write_args，tail 仍追加在最后。需在本机用 codex exec resume --help 核对 `codex exec <选项> resume <id> -` 这个顺序是否可用（--sandbox、--output-last-message、-p、从标准输入读任务）；不支持就调整顺序或删掉 resume_cmd/session_from 让 hub_continue 改走信箱。",
@@ -86,6 +91,7 @@
       "model_reasoning_effort={effort}"
     ],
     "model_from": "regex:(?m)^model:\\s*(\\S+)",
+    "effort_from": "regex:(?m)^reasoning effort:\\s*(\\S+)",
     "models": [
       "gpt-6.2-sol",
       "gpt-6.2-astra",
@@ -146,12 +152,14 @@
       "-c",
       "model_reasoning_effort={effort}"
     ],
-    "model_from": "regex:(?m)^model:\\s*(\\S+)"
+    "model_from": "regex:(?m)^model:\\s*(\\S+)",
+    "effort_from": "regex:(?m)^reasoning effort:\\s*(\\S+)"
   },
   "antigravity": {
-    "_说明": "Windows 版 Antigravity 没有 agy 命令行，所以走桥接：任务在 AgentHub 排队，由 Antigravity 里常驻的 AgentHub 桥接 sidecar（agenthub/antigravity_bridge.py）取走并新开对话，子 agent 用 hub_done 交回结果。model 可填 flash_lite|flash|pro。装法见 config/snippets/antigravity.md。",
+    "_说明": "Windows 版 Antigravity 没有 agy 命令行，所以走桥接：任务在 AgentHub 排队，由 Antigravity 里常驻的 AgentHub 桥接 sidecar（agenthub/antigravity_bridge.py）取走并新开对话，子 agent 用 hub_done 交回结果。model 可填 flash_lite|flash|pro。model_from=antigravity-db 表示结束时从本机对话库读实际模型。装法见 config/snippets/antigravity.md。",
     "mode": "bridge",
     "model": "flash",
+    "model_from": "antigravity-db",
     "capabilities": {
       "network": true,
       "notes": "未核实：能力取决于 Antigravity 桌面版里的对话环境"

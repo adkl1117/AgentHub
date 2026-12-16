@@ -158,7 +158,13 @@
     "打开 Claude Code 命令行窗口后每分钟更新（桌面版不会推送）": "Updates every minute after you open a Claude Code command-line window (the desktop app does not push)",
 
     // ---- 历史 / 成本
-    "已完成的调用": "Completed calls", "按职责/平台/agent 过滤": "Filter by role / platform / agent",
+    "已完成的调用": "Completed calls",
+    "按职责、平台、agent、模型或思考强度过滤": "Filter by role, platform, agent, model, or effort",
+    "没有匹配的调用": "No matching calls",
+    "模型未记录": "Model unrecorded", "思考强度": "Reasoning effort", "套餐": "Plan",
+    "CLI 实际报告": "Reported by CLI", "派活时指定": "Requested at dispatch",
+    "平台默认配置": "Platform default", "从本机会话记录补录": "Backfilled from local session logs",
+    "agent 登记时自报": "Self-reported at registration",
     "进行中": "In progress", "职责": "Responsibility", "等审批": "Awaiting approval", "取消": "Cancel",
     "完成时间": "Finished at", "调用关系": "Call chain", "用时": "Duration", "完成了什么": "Outcome",
     "还没有已完成的调用": "No completed calls yet",
@@ -184,6 +190,29 @@
     "这个筛选下没有工作串。可以在控制台里提交一个意见或改代码请求。": "No work streams under this filter. You can submit feedback or a code change request in the console.",
     "当前阶段": "Current stage", "处理人": "Handlers", "进度": "Progress",
     "你": "You", "处理中…": "in progress",
+
+    // ---- 远程托管模式
+    "远程托管": "Autopilot", "远程托管中": "Autopilot on", "托管中": "Autopilot on",
+    "托管模式": "Autopilot", "托管自动": "Autopilot",
+    "开启托管": "Turn on autopilot", "结束托管": "End autopilot", "托管开启": "Autopilot started", "托管调整": "Autopilot adjusted", "托管结束": "Autopilot ended",
+    "2 小时": "2 hours", "12 小时": "12 hours",
+    "重新计时": "Restart timer", "从现在起重新计时": "Restart the countdown from now", "托管时长": "Autopilot duration",
+    "自动通过：": "Auto-approve: ",
+    "写权限请求": "Write-access requests",
+    "批准合并（复检没过自动撤销）": "Approve merges (auto-revert if the post-merge check fails)",
+    "失败工单自动重试一次": "Retry failed tickets once",
+    "关着。不在电脑前时打开：在设定时间内，下面勾选的请求按默认选项自动通过，到期自动恢复人工审批。":
+      "Off. Turn it on when you are away: for the chosen time, the requests checked below are approved with their default option, then manual approval comes back automatically.",
+    "始终留给你：发布、推送、结案、退回修改、转为改代码、agent 明确要你判断的事、合并失败。":
+      "Always left to you: release, push, close, send back, convert to code change, anything an agent explicitly asks you to judge, failed merges.",
+    "到期，恢复人工审批": "expired, back to manual approval",
+    "你手动结束了": "ended by you",
+    "结束托管？之后的请求会重新等你审批。": "End autopilot? New requests will wait for your approval again.",
+    "远程托管中：勾选的请求自动通过，点这里查看或结束": "Autopilot on: checked requests are approved automatically. Click to view or end it",
+    "托管模式已允许写入": "Write allowed by autopilot", "托管模式自动允许写入": "Write allowed automatically by autopilot",
+    "时长要是数字（小时）": "Duration must be a number of hours",
+    "至少选一类要自动通过的请求": "Pick at least one kind of request to auto-approve",
+    "托管模式没有开启": "Autopilot is not on",
     "合并后复检通过": "Post-merge check passed", "复检失败": "Re-check failed", "检查通过": "Check passed", "检查失败": "Check failed",
     "项目没有配置检查命令，跳过": "No check command configured for the project, skipped",
     "项目没有配置检查命令，跳过复检": "No check command configured for the project, re-check skipped",
@@ -232,6 +261,12 @@
     [/^(\d+) 次$/, "$1 runs"],
     [/^(\d+) 条$/, "$1"],
     [/^剩 (\d+) 分钟$/, "$1 min left"],
+    [/^剩 (\d+) 小时 (\d+) 分$/, "$1 h $2 min left"],
+    [/^到 (.+) 结束$/, "ends at $1"],
+    [/^已自动处理 (\d+) 项$/, "$1 handled automatically"],
+    [/^时长要在 0 到 (\d+) 小时之间$/, "Duration must be between 0 and $1 hours"],
+    [/^范围只能从 (.+) 里选$/, "Scopes must be among $1"],
+    [/^托管模式自动选择「(.*?)」$/, function (m, g) { return "Autopilot chose “" + g(m[1]) + "”"; }],
     [/^(\d+) 分钟内不决定就自动取消$/, "Auto-cancels in $1 min if you don't decide"],
     [/^已 (.+)$/, function (m, g) { return "for " + g(m[1]); }],
     [/^用时 (.+)$/, function (m, g) { return "Took " + g(m[1]); }],
@@ -386,6 +421,26 @@
     return m[1] + out + m[3];
   }
 
+  const modelSources = {
+    reported: "CLI 实际报告",
+    requested: "派活时指定",
+    default: "平台默认配置",
+    backfilled: "从本机会话记录补录",
+    self_reported: "agent 登记时自报",
+  };
+  function modelTag({ model, effort, effort_source, model_source } = {}, esc, showMissing = false) {
+    const strength = effort_source === "ignored" ? "" : effort;
+    if (!model && !strength && !showMissing) return "";
+    const sources = [
+      model && Object.hasOwn(modelSources, model_source) ? tr("模型") + " · " + tr(modelSources[model_source]) : "",
+      strength && Object.hasOwn(modelSources, effort_source) ? tr("思考强度") + " · " + tr(modelSources[effort_source]) : "",
+    ].filter(Boolean);
+    const label = model ? `<span translate="no">${esc(model)}</span>`
+      : showMissing ? `<span class="model-missing">${esc(tr("模型未记录"))}</span>` : "";
+    const detail = strength ? `${label ? " · " : ""}<span translate="no">${esc(strength)}</span>` : "";
+    return `<span class="model-tag"${sources.length ? ` title="${esc(sources.join("\n"))}"` : ""}>${label}${detail}</span>`;
+  }
+
   // ---------------------------------------------------------------- DOM 翻译
   var SKIP = '[translate="no"],.raw,script,style,noscript,pre.diff';
   var ATTRS = ["placeholder", "title", "aria-label", "value"];
@@ -420,6 +475,7 @@
     lang: lang,
     loc: lang === "en" ? "en-US" : "zh-CN",
     t: tr,
+    modelTag: modelTag,
     set: function (l) { try { localStorage.setItem(KEY, l === "en" ? "en" : "zh"); } catch (e) {} },
     toggle: function () { I18N.set(lang === "en" ? "zh" : "en"); location.reload(); }
   };

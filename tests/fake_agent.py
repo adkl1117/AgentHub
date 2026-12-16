@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 
 task = sys.stdin.read()
+if "REPORT_EFFORT" in task:
+    print("model: fake-reported\nreasoning effort: medium", file=sys.stderr, flush=True)
 if "SLEEP" in task:
     time.sleep(30)
 agent_id = next((p.split("=", 1)[1] for p in task.replace("，", " ").split() if p.startswith("agent_id=")), "?")

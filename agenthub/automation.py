@@ -251,6 +251,10 @@ class Automation:
 
     def pump_once(self) -> None:
         self.maybe_reload()
+        try:
+            self.hub.autopilot_sweep()
+        except Exception as e:  # 托管出错不能拖垮调度
+            print(f"[托管] 自动处理出错：{type(e).__name__}: {e}")
         while len(self.running) < self.s.max_concurrent:
             t = self.store.next_queued(self.running)
             if not t:
@@ -670,7 +674,46 @@ class Automation:
             opts.append(o("fix", "退回修改", "把你的意见交给写代码的 agent", True))
         return opts + [close]
 
-    def decide(self, trace_id: str, action: str, note: str = "") -> dict[str, Any]:
+    # ---- 远程托管模式：哪些「待你决定」可以自动按默认选项处理 ----
+    # 只有这些原因停下的单子才自动换人重试（重派次数/预算用完或偶发错误，换个 agent 再试一次有意义；
+    # 退回修改轮数用完的不算：重试还是同样的轮数上限，会马上又停下）
+    RETRYABLE = ("重派 ", "已经派了 ", "已用 ", "AgentHub 内部错误", "agent 说完成了，但没有任何改动")
+    AUTOPILOT_MAX = 3   # 一张单子最多被托管自动处理几次，防止来回打转
+
+    def autopilot_action(self, t: dict) -> str | None:
+        ap = self.hub.autopilot
+        opts = {o["action"] for o in self.options(t)}
+        if not opts:
+            return None
+        done = [s for s in self.store.steps(t["trace_id"]) if s["kind"] == "decision" and s["agent_id"] == "autopilot"]
+        if len(done) >= self.AUTOPILOT_MAX:
+            return None
+        reason = t["reason"] or ""
+        if t["stage"] == "merge" and "merge" in opts and reason.startswith("检查和审查都通过了"):
+            return "merge" if ap.active("merge") else None
+        if t["stage"] == "verify" and "revert" in opts and "复检没通过" in reason:
+            return "revert" if ap.active("merge") else None
+        if ap.active("retry") and reason.startswith(self.RETRYABLE) \
+                and not any(s["status"] in ("retry", "switch") for s in done):
+            rule = self._rule(t["rule_id"])
+            tier = {"triage": rule.get("tier", "light"), "code": rule.get("code_tier", "code"),
+                    "fix": rule.get("code_tier", "code"), "review": rule.get("review_tier", "review")}.get(t["stage"])
+            other = tier and t["last_platform"] and self.pick_platform(tier, exclude=(t["last_platform"],))
+            # 有别的平台可换就换人重试，没有就原平台再试一次
+            return "switch" if "switch" in opts and other else ("retry" if "retry" in opts else None)
+        return None
+
+    def autopilot_sweep(self) -> int:
+        if not self.hub.autopilot.active():
+            return 0
+        n = 0
+        for t in self.store.tickets_by_status("need_human"):
+            action = self.autopilot_action(t)
+            if action and "ok" in self.decide(t["trace_id"], action, by="autopilot"):
+                n += 1
+        return n
+
+    def decide(self, trace_id: str, action: str, note: str = "", by: str = "") -> dict[str, Any]:
         t = self.store.ticket(trace_id)
         if not t:
             return {"error": "找不到这张工单"}
@@ -680,8 +723,13 @@ class Automation:
         note = _clip(note, 2000)
         if allowed[action]["need_note"] and not note:
             return {"error": "请写一句意见"}
-        self.store.add_step(trace_id, "decision", stage=t["stage"], status=action,
-                            summary=_clip(f"你选择了「{allowed[action]['label']}」" + (f"：{note}" if note else ""), 300))
+        if by == "autopilot":
+            self.store.add_step(trace_id, "decision", stage=t["stage"], status=action, agent_id="autopilot",
+                                summary=f"托管模式自动选择「{allowed[action]['label']}」")
+            self.hub.autopilot.record(action, trace_id, _clip(t["title"], 120))
+        else:
+            self.store.add_step(trace_id, "decision", stage=t["stage"], status=action,
+                                summary=_clip(f"你选择了「{allowed[action]['label']}」" + (f"：{note}" if note else ""), 300))
         rule = self._rule(t["rule_id"])
         if action == "merge":
             self._next(t, "merge")

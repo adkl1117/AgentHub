@@ -23,10 +23,11 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from mcp.server.mcpserver import MCPServer
 
 from .automation import HTTP_SOURCES, OUTCOMES, Automation
+from .autopilot import Autopilot
 from .config import REPO_ROOT, Settings, load_agents
 from .limits import Limits
 from . import runner
-from .runner import RunResult, can_resume, run_agent, utf8_env
+from .runner import RunResult, antigravity_model, can_resume, run_agent, utf8_env
 from . import __version__
 from .instance import AlreadyRunning, acquire_lock, bind_socket, port_in_use
 from .store import Store
@@ -112,7 +113,7 @@ def normalize_model(model: str) -> str:
 
 CANCELLED = object()   # 唤醒阻塞在 hub_ask 里的子 agent，告诉它调用被取消
 WRITE_NOTICE = {"allow": "已允许写入", "readonly": "改为只读运行", "deny": "被拒绝",
-                "timeout": "超时未批"}
+                "timeout": "超时未批", "autopilot": "托管模式自动允许写入"}
 TEXT_EXTS = {".md", ".txt", ".py", ".m", ".json", ".csv", ".yaml", ".yml", ".toml", ".html", ".js", ".ts"}
 RESUME_SEP = "--- 上级答复后续跑 ---"
 INTERRUPT_MSG = "服务重启，调用中断（子 agent 可能仍在运行，可用 hub_done 交回）"
@@ -177,6 +178,8 @@ class Hub:
         self.quota = Quota()
         self.limits = Limits(state_file=settings.data_dir / "limits.json")
         self.auto = Automation(self, rules)
+        # 远程托管模式：开着的这段时间里，写权限请求和部分待决定工单自动按默认选项处理
+        self.autopilot = Autopilot(settings.data_dir / "autopilot.json")
         # 桥接平台（没有命令行的 agent，例如 Windows 版 Antigravity）：任务排队，
         # 由该平台里常驻的桥接进程来取，结果靠子 agent 自己 hub_done 交回。
         self.bridge_jobs: dict[str, list[dict]] = {}
@@ -244,12 +247,13 @@ class Hub:
             path = self.s.data_dir / "calls" / f"{call_id}.md"
             path.parent.mkdir(parents=True, exist_ok=True)
             fmt = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else "-"
+            effort = c.get("effort") if c.get("effort_source") != "ignored" else None
             head = (f"- call_id: {call_id}\n- 平台: {c.get('platform')}\n"
                     f"- 职责: {c.get('responsibility')}\n- 状态: {status}\n"
                     f"- 开始: {fmt(c.get('started_at'))}\n- 结束: {fmt(c.get('ended_at'))}\n"
                     f"- tokens: {tokens if tokens is not None else '-'}\n"
                     f"- 模型: {c.get('model') or '-'}（{c.get('model_source') or '-'}）"
-                    f"{' 强度 ' + c['effort'] if c.get('effort') else ''}\n\n---\n\n")
+                    f"{' 强度 ' + effort if effort else ''}\n\n---\n\n")
             path.write_text(head + (output or ""), encoding="utf-8")
             self.store.set_output_path(call_id, str(path))
         except Exception:
@@ -279,18 +283,24 @@ class Hub:
         self.bridge_events[call_id] = {"status": status, "info": _clip(info, 2000)}
         if status == "started":
             self.store.set_status(c["callee_id"], "working", note=_clip(info, 200) or "已开对话")
+            conv = re.search(r"对话\s+([0-9a-fA-F-]{8,})", info or "")
+            if conv:   # 收尾时据此查实际模型（桥接平台不走 resume，不影响续跑）
+                self.store.update_call(call_id, session_id=conv.group(1))
         return {"ok": True}
 
     # ---------- 工具实现 ----------
     def register(self, platform: str, responsibility: str, role: str = "main",
-                 agent_id: str | None = None) -> dict:
-        if agent_id and self.store.agent(agent_id):
-            a = self.store.agent(agent_id)
+                 agent_id: str | None = None, model: str = "", effort: str = "") -> dict:
+        model, effort = (model or "").strip()[:80], (effort or "").strip()[:80]
+        a = self.store.agent(agent_id) if agent_id else None
+        if a:
             # 过期的 agent 用旧 id 再登记，恢复为 working
             self.store.set_status(agent_id, "working", responsibility=responsibility,
-                                  note="" if a["status"] == "expired" else None)
+                                  note="" if a["status"] == "expired" else None,
+                                  model=model, effort=effort)
             return {"agent_id": agent_id, "role": a["role"], "parent_id": a["parent_id"]}
-        a = self.store.register(platform, _clip(responsibility, 200), role=role, agent_id=agent_id)
+        a = self.store.register(platform, _clip(responsibility, 200), role=role, agent_id=agent_id,
+                                model=model, effort=effort)
         return {"agent_id": a["id"], "role": a["role"], "parent_id": None}
 
     def status(self, agent_id: str, status: str, note: str = "",
@@ -313,7 +323,8 @@ class Hub:
             return {"error": f"未知收件人 {to_id}"}
         if len(text) > self.s.max_message_chars:
             return {"error": f"消息超过 {self.s.max_message_chars} 字，请只发结论，细节写进自己的记录文件后发路径"}
-        self.store.send(from_id, to_id, text)
+        call = self.store.active_call_of(from_id) if sender["role"] == "sub" else None
+        self.store.send(from_id, to_id, text, call_id=call["id"] if call else None)
         return {"ok": True}
 
     def inbox(self, agent_id: str) -> dict:
@@ -524,6 +535,8 @@ class Hub:
             r["model_source"] = c.get("model_source") or "default"
         if c.get("effort"):
             r["effort"] = c["effort"]
+        if c.get("effort_source"):
+            r["effort_source"] = c["effort_source"]
         enc = json.loads(c.get("encoding_issues") or "[]")
         if enc:
             r["encoding_issues"] = enc[:20]
@@ -566,6 +579,9 @@ class Hub:
         grant_id = self._match_grant(platform, [_norm(cwd)] + paths) if ask else None
         if grant_id:
             ask = False   # 命中控制台给的授权：直接写，只在 write_decision 里留痕
+        by_autopilot = ask and self.autopilot.active("write")
+        if by_autopilot:
+            ask = False   # 托管模式：不挂到控制台，直接允许写入，write_decision 记成 autopilot
         bridged = self.specs[platform].get("mode") == "bridge"
         if bridged and not self.bridge_online(platform):
             return {"error": f"{platform} 的桥接不在线：请先打开 {platform} 并启用 AgentHub 桥接"
@@ -579,26 +595,38 @@ class Hub:
             self.store.update_call(call_id, write_paths=json.dumps(paths, ensure_ascii=False))
             if grant_id:
                 self.store.update_call(call_id, write_decision=f"grant:{grant_id}")
+            elif by_autopilot:
+                self.store.update_call(call_id, write_decision="autopilot")
+                self.autopilot.record("write", call_id, f"{platform} · {sub['responsibility']} · {cwd}")
+                self.store.send("agenthub", caller_id, f"{call_id} 写权限：{WRITE_NOTICE['autopilot']}")
         self.events[call_id] = asyncio.Event()
         if not bridged:
             self.running_cli.add(call_id)   # 子进程还没真正启动前就算"这一轮在跑"
         timeout_s = 60 * (timeout_min or self.s.default_timeout_min)
         model = normalize_model(model) if bridged else (model or "").strip()   # 档位别名只对桥接平台有意义
         effort = (effort or "").strip()
+        effort_source = ""
+        if effort:
+            effort_source = "requested" if not bridged and self.specs[platform].get("effort_args") else "ignored"
+        elif not bridged:
+            effort = str(self.specs[platform].get("default_effort") or "").strip()
+            if effort:
+                effort_source = "default"
         asked_model = bool(model)
-        if not bridged:   # 命令行平台：没指定就用 agents.json 的 default_model/default_effort（真的传给 CLI）
+        if not bridged:   # 命令行平台：没指定就用 agents.json 的 default_model
             model = model or str(self.specs[platform].get("default_model") or "").strip()
-            effort = effort or str(self.specs[platform].get("default_effort") or "").strip()
-        self.store.update_call(call_id, model_req=model, effort=effort,
-                               model=model or self.specs[platform].get("model", ""),
-                               model_source="requested" if asked_model else "default")
+        shown_model = model or self.specs[platform].get("model", "")
+        model_source = "requested" if asked_model else "default"
+        self.store.update_call(call_id, model_req=model, effort=effort, effort_source=effort_source,
+                               model=shown_model, model_source=model_source)
         job = (call_id, sub["id"], caller_id, platform, task, cwd, timeout_s, model)
         if ask:
             self.write_requests[call_id] = {
                 "call_id": call_id, "sub_agent_id": sub["id"], "caller_id": caller_id,
                 "caller_platform": caller["platform"], "caller_resp": caller["responsibility"],
                 "platform": platform, "responsibility": sub["responsibility"],
-                "task": _clip(task, 2000), "cwd": cwd, "model": model, "write_paths": paths,
+                "task": _clip(task, 2000), "cwd": cwd, "model": shown_model, "model_source": model_source,
+                "effort": effort, "effort_source": effort_source, "write_paths": paths,
                 "path_options": self._path_options(cwd),
                 "asked_at": time.time(), "expires_at": time.time() + self.WRITE_ASK_SEC,
                 "decision": "", "event": asyncio.Event()}
@@ -723,11 +751,11 @@ class Hub:
         decision = req["decision"]
         if decision == "cancel":   # 已被 cancel 收尾
             return
-        self.store.update_call(call_id, write_decision=decision)
-        notice = f"{call_id} 写权限：{WRITE_NOTICE[decision]}"
+        self.store.update_call(call_id, write_decision="autopilot" if req.get("autopilot") else decision)
+        notice = f"{call_id} 写权限：{WRITE_NOTICE['autopilot' if req.get('autopilot') else decision]}"
         self.store.send("agenthub", caller_id, notice)   # 系统消息，发件人不是真实 agent
         if decision == "allow":
-            self.store.set_status(sub_id, "waiting", note="你已允许写入")
+            self.store.set_status(sub_id, "waiting", note="托管模式已允许写入" if req.get("autopilot") else "你已允许写入")
             await self._start(job, True)
             return
         if decision == "readonly":
@@ -784,6 +812,31 @@ class Hub:
         req["event"].set()
         return {"ok": True, "call_id": call_id, "decision": decision_text, **out}
 
+    # ---------- 远程托管模式 ----------
+    def autopilot_start(self, hours: Any, scopes: Any = None) -> dict:
+        r = self.autopilot.start(hours, scopes)
+        if "error" not in r:
+            self.autopilot_sweep()
+            self.auto.kick()
+            r = {**r, **self.autopilot.get()}
+        return r
+
+    def autopilot_stop(self) -> dict:
+        return self.autopilot.stop()
+
+    def autopilot_sweep(self) -> int:
+        """把已经挂着的请求按托管规则处理掉（开启托管时、调度循环里都会调）。返回处理了几个。"""
+        n = 0
+        if self.autopilot.active("write"):
+            for r in list(self.write_requests.values()):
+                if r["decision"]:
+                    continue
+                r["decision"], r["autopilot"] = "allow", True
+                r["event"].set()
+                self.autopilot.record("write", r["call_id"], f"{r['platform']} · {r['responsibility']} · {r['cwd']}")
+                n += 1
+        return n + self.auto.autopilot_sweep()
+
     def write_pending(self) -> list[dict]:
         return [{k: v for k, v in r.items() if k != "event"}
                 for r in sorted(self.write_requests.values(), key=lambda r: r["asked_at"])
@@ -838,6 +891,8 @@ class Hub:
             await self._encoding_check(call_id, changed, res.output)
             if res.model:
                 self.store.update_call(call_id, model=res.model, model_source="reported")
+            if res.effort:
+                self.store.update_call(call_id, effort=res.effort, effort_source="reported")
             prev = c.get("tokens")   # 续跑时 token 累加，不覆盖
             tokens = res.tokens if prev is None else (prev + (res.tokens or 0))
             output = res.output
@@ -864,6 +919,18 @@ class Hub:
             ev = self.events.get(call_id)
             if ev:
                 ev.set()
+
+    async def _bridge_model(self, call_id: str, spec: dict) -> None:
+        """桥接调用收尾前，把档位（flash）换成对话里实际用的模型。"""
+        if spec.get("model_from") != "antigravity-db":
+            return
+        c = self.store.call(call_id) or {}
+        used = await asyncio.to_thread(antigravity_model, c.get("session_id"))
+        if used:
+            asked = c.get("model_req") or ""
+            # 指定了 xxx-xhigh 而库里只写 xxx：保留更具体的名字
+            self.store.update_call(call_id, model=asked if asked.startswith(f"{used}-") else used,
+                                   model_source="reported")
 
     async def _run_bridge(self, call_id: str, sub_id: str, caller_id: str, platform: str,
                           task: str, cwd: str, write: bool, timeout_s: float,
@@ -913,6 +980,7 @@ class Hub:
             summary = _clip(output, self.s.max_summary_chars)
             changed = await self._scope_check(call_id, cwd, before)
             await self._encoding_check(call_id, changed, output)
+            await self._bridge_model(call_id, spec)
             self._finish_call(call_id, status, summary, output, (self.store.call(call_id) or {}).get("tokens"))
             self.store.set_status(sub_id, "done" if status == "done" else "failed",
                                   note=status, summary=summary)
@@ -971,11 +1039,15 @@ class Hub:
             r["write_decision"] = c["write_decision"]
         r.update(self._call_extras(c))
         spec = self.specs.get(c["platform"]) or {}
-        if spec.get("mode") != "bridge":
-            ign = [n for n, k, a in (("effort", "effort", "effort_args"), ("model", "model_req", "model_args"))
-                   if c.get(k) and not spec.get(a)]
-            if ign:
-                r["note"] = "该平台忽略 " + "、".join(ign)
+        cli = spec.get("mode") != "bridge"
+        ignored = []
+        if c.get("effort_source") == "ignored" or (
+                not c.get("effort_source") and c.get("effort") and cli and not spec.get("effort_args")):
+            ignored.append("effort")
+        if cli and c.get("model_req") and not spec.get("model_args"):
+            ignored.append("model")
+        if ignored:
+            r["note"] = "该平台忽略 " + "、".join(ignored)
         return r
 
     @staticmethod
@@ -1142,6 +1214,7 @@ class Hub:
             "write_requests": self.write_pending(),
             "grants": self.store.grants(),
             "write_default": "allow" if self.allow_write else "ask",
+            "autopilot": self.autopilot.get(),
             "bridges": {p: {"online": self.bridge_online(p),
                             "last_seen": self.bridge_seen.get(p),
                             "queued": len(self.bridge_jobs.get(p) or [])}
@@ -1153,10 +1226,11 @@ def build_server(hub: Hub) -> MCPServer:
     mcp = MCPServer(name="agenthub", instructions=INSTRUCTIONS)
 
     @mcp.tool(description="登记自己，返回 agent_id。role=main|sub；子 agent 用任务里给的 agent_id。"
-                          "服务重启后可带旧 agent_id 再登记，沿用原身份（库里没有也会按该 id 新建）。")
+                          "服务重启后可带旧 agent_id 再登记，沿用原身份（库里没有也会按该 id 新建）。"
+                          "知道自己的模型或思考强度就填 model 或 effort。")
     def hub_register(platform: str, responsibility: str, role: str = "main",
-                     agent_id: str | None = None) -> dict:
-        return hub.register(platform, responsibility, role, agent_id)
+                     agent_id: str | None = None, model: str = "", effort: str = "") -> dict:
+        return hub.register(platform, responsibility, role, agent_id, model, effort)
 
     @mcp.tool(description="更新自己的状态 working|waiting|idle|done|failed 和一句话备注；返回未读消息数。")
     def hub_status(agent_id: str, status: str, note: str = "",
@@ -1364,6 +1438,20 @@ def build_server(hub: Hub) -> MCPServer:
         return _reply(hub.decide_write(request.path_params["call_id"], str(body.get("action") or ""),
                                        body.get("hours"), str(body.get("path") or ""),
                                        body.get("scope") or 0))
+
+    @mcp.custom_route("/api/autopilot", methods=["POST"], include_in_schema=False)
+    async def autopilot_start(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(hub.autopilot_start(body.get("hours"), body.get("scopes")))
+
+    @mcp.custom_route("/api/autopilot/stop", methods=["POST"], include_in_schema=False)
+    async def autopilot_stop(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(hub.autopilot_stop())
 
     @mcp.custom_route("/api/grants", methods=["POST"], include_in_schema=False)
     async def grant_add(request: Request) -> Response:

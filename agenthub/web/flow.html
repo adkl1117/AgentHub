@@ -124,6 +124,9 @@
   .gaxis div:last-child { display: flex; justify-content: space-between; border-top: 1px solid var(--axis); padding-top: 2px; }
   .steps { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12px; columns: 2 420px; column-gap: 24px; }
   .steps li { break-inside: avoid; padding: 2px 0; display: grid; grid-template-columns: 64px 1fr; gap: 8px; }
+  .model-tag { display: inline-block; max-width: 100%; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px;
+               background: var(--panel); color: var(--ink); font-size: 11px; font-weight: 400; vertical-align: middle;
+               white-space: normal; overflow-wrap: anywhere; }
   .empty { color: var(--muted); padding: 20px 0; text-align: center; }
 
   #tip { position: fixed; pointer-events: none; z-index: 10; background: var(--ink); color: var(--panel); font-size: 12px;
@@ -259,15 +262,15 @@ function ganttHTML(t) {
     if (["run", "check"].includes(s.kind) || s.kind === "decision" || (s.kind === "commit" && s.status === "merged")) {
       const a = s.kind === "decision" ? s.at : prev;
       const cls = s.kind === "check" ? (s.status === "fail" ? "fail" : "chk") : s.kind === "decision" ? "dec" : (s.status !== "done" && s.kind === "run") ? "fail" : "";
-      const who = s.kind === "run" ? pname(s.platform) : s.kind === "decision" ? I18N.t("你") : "AgentHub";
-      const lane = I18N.t(s.kind === "decision" ? "你的决定" : SNAME[st] || st);
+      const who = s.kind === "run" ? pname(s.platform) : s.kind === "decision" ? I18N.t(s.agent_id === "autopilot" ? "托管模式" : "你") : "AgentHub";
+      const lane = I18N.t(s.kind === "decision" ? (s.agent_id === "autopilot" ? "托管自动" : "你的决定") : SNAME[st] || st);
       (lanes[lane] ||= []).push(`<div class="gbar ${cls}" style="left:${X(a)}%;width:max(6px, ${X(s.at) - X(a)}%)"
         data-tip="${esc(`${lane} · ${who}\n${hm(a)} – ${hm(s.at)}（${dur(s.at - a)}）\n${s.summary || s.status}`)}"></div>`);
     }
     prev = s.at;
   }
   const rows = Object.entries(lanes).map(([k, bars]) => `<div class="glane"><div class="lab">${esc(k)}</div><div class="gtrack">${bars.join("")}</div></div>`).join("");
-  const steps = S.map(s => `<li><span class="mono muted">${hm(s.at)}</span><span>${s.platform ? `<b>${esc(pname(s.platform))}</b> ` : ""}${["run", "review", "check"].includes(s.kind) ? `<span translate="no">${esc(s.summary || s.status)}</span>` : esc(s.summary || s.status)}</span></li>`).join("");
+  const steps = S.map(s => `<li><span class="mono muted">${hm(s.at)}</span><span>${s.platform ? `<b>${esc(pname(s.platform))}</b> ` : ""}${s.model ? I18N.modelTag(s, esc) + " " : ""}${["run", "review", "check"].includes(s.kind) ? `<span translate="no">${esc(s.summary || s.status)}</span>` : esc(s.summary || s.status)}</span></li>`).join("");
   return `<div class="detail"><div class="gantt">${rows}<div class="gaxis"><div></div><div><span>${hm(t0)}</span><span>${hm(t1)}</span></div></div></div>
     <div class="legend"><span><span class="lg" style="background:var(--b450);border-radius:3px"></span>agent 处理</span>
       <span><span class="lg" style="background:var(--b250);border-radius:3px"></span>AgentHub 检查</span>

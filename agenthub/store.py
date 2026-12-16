@@ -146,6 +146,7 @@ CALL_MIGRATIONS = {
     "model": "TEXT",          # 实际（或请求的/默认的）模型
     "model_req": "TEXT",      # 请求的模型，续跑时沿用
     "effort": "TEXT",
+    "effort_source": "TEXT",  # reported | requested | default | ignored
     "model_source": "TEXT",   # reported | requested | default
     "encoding_issues": "TEXT",  # 编码可疑的文件（JSON 列表）
     "timeout_s": "REAL",      # 原调用的超时，续跑沿用
@@ -190,8 +191,9 @@ class Store:
                 if col not in cols:
                     self._db.execute(f"ALTER TABLE calls ADD COLUMN {col} {ddl}")
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(agents)")}
-            if "outcome" not in cols:
-                self._db.execute("ALTER TABLE agents ADD COLUMN outcome TEXT")
+            for col in ("outcome", "model", "effort"):
+                if col not in cols:
+                    self._db.execute(f"ALTER TABLE agents ADD COLUMN {col} TEXT")
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(tickets)")}
             for col, ddl in TICKET_MIGRATIONS.items():
                 if col not in cols:
@@ -216,7 +218,7 @@ class Store:
     # ---- agents ----
     def register(self, platform: str, responsibility: str, role: str = "main",
                  parent_id: str | None = None, agent_id: str | None = None,
-                 status: str = "working") -> dict[str, Any]:
+                 status: str = "working", model: str = "", effort: str = "") -> dict[str, Any]:
         depth = 0
         if parent_id:
             parent = self.agent(parent_id)
@@ -225,11 +227,13 @@ class Store:
         aid = agent_id or new_id(platform.split("-")[0])
         self._x(
             """INSERT INTO agents(id, platform, role, responsibility, status, parent_id, depth,
-                                  started_at, last_seen)
-               VALUES(?,?,?,?,?,?,?,?,?)
+                                  started_at, last_seen, model, effort)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET responsibility=excluded.responsibility,
-                   status=excluded.status, last_seen=excluded.last_seen, ended_at=NULL""",
-            (aid, platform, role, responsibility, status, parent_id, depth, now, now),
+                   status=excluded.status, last_seen=excluded.last_seen, ended_at=NULL,
+                   model=COALESCE(NULLIF(excluded.model, ''), agents.model),
+                   effort=COALESCE(NULLIF(excluded.effort, ''), agents.effort)""",
+            (aid, platform, role, responsibility, status, parent_id, depth, now, now, model, effort),
         )
         return self.agent(aid)  # type: ignore[return-value]
 
@@ -240,7 +244,8 @@ class Store:
         self._x("UPDATE agents SET last_seen=? WHERE id=?", (time.time(), agent_id))
 
     def set_status(self, agent_id: str, status: str, note: str | None = None,
-                   responsibility: str | None = None, summary: str | None = None) -> None:
+                   responsibility: str | None = None, summary: str | None = None,
+                   model: str = "", effort: str = "") -> None:
         now = time.time()
         sets, args = ["status=?", "last_seen=?"], [status, now]
         if note is not None:
@@ -249,6 +254,12 @@ class Store:
             sets.append("responsibility=?"); args.append(responsibility)
         if summary is not None:
             sets.append("summary=?"); args.append(summary)
+        if model:
+            sets.append("model=?")
+            args.append(model)
+        if effort:
+            sets.append("effort=?")
+            args.append(effort)
         sets.append("ended_at=?"); args.append(now if status in ("done", "failed") else None)
         args.append(agent_id)
         self._x(f"UPDATE agents SET {', '.join(sets)} WHERE id=?", tuple(args))
@@ -326,10 +337,10 @@ class Store:
         self._x("INSERT INTO comms(at, from_id, to_id, kind, chars, call_id) VALUES(?,?,?,?,?,?)",
                 (time.time(), from_id, to_id, kind, chars, call_id))
 
-    def send(self, from_id: str, to_id: str, text: str) -> None:
+    def send(self, from_id: str, to_id: str, text: str, call_id: str | None = None) -> None:
         self._x("INSERT INTO mailbox(to_id, from_id, text, at) VALUES(?,?,?,?)",
                 (to_id, from_id, text, time.time()))
-        self.log_comm(from_id, to_id, "message", len(text))
+        self.log_comm(from_id, to_id, "message", len(text), call_id)
         self.touch(from_id)
 
     def take_inbox(self, agent_id: str, limit: int = 20) -> list[dict[str, Any]]:
@@ -353,7 +364,8 @@ class Store:
         """沟通记录（新到旧），附带调用的职责/摘要，供前端画成对话。"""
         return self._all(
             """SELECT m.id, m.at, m.from_id, m.to_id, m.kind, m.chars, m.call_id,
-                      c.responsibility, c.summary, c.status AS call_status
+                      c.responsibility, c.summary, c.status AS call_status,
+                      c.model, c.model_source, c.effort, c.effort_source
                FROM comms m LEFT JOIN calls c ON c.id = m.call_id
                ORDER BY m.id DESC LIMIT ?""", (limit,))
 
@@ -381,7 +393,7 @@ class Store:
 
     CALL_FIELDS = {"status", "question", "asked_at", "session_id", "cwd", "write_flag", "timeout_s", "write_decision",
                    "write_paths", "scope_violations", "scope_check",
-                   "model", "model_req", "effort", "model_source", "encoding_issues",
+                   "model", "model_req", "effort", "effort_source", "model_source", "encoding_issues",
                    "output", "tokens", "tokens_source"}
 
     def update_call(self, call_id: str, **f: Any) -> None:
@@ -434,7 +446,7 @@ class Store:
     def calls(self, limit: int = 200) -> list[dict[str, Any]]:
         return self._all(
             """SELECT id, caller_id, callee_id, platform, responsibility, status, summary,
-                      tokens, model, model_source, effort, started_at, ended_at
+                      tokens, model, model_source, effort, effort_source, started_at, ended_at
                FROM calls ORDER BY started_at DESC LIMIT ?""",
             (limit,))
 
@@ -466,7 +478,7 @@ class Store:
         if statuses:
             where.append(f"status IN ({','.join('?' * len(statuses))})"); args.extend(statuses)
         sql = ("SELECT id, caller_id, callee_id, platform, responsibility, status, question, tokens, "
-               "write_decision, scope_violations, scope_check, model, effort, model_source, "
+               "write_decision, scope_violations, scope_check, model, effort, effort_source, model_source, "
                "encoding_issues, started_at, ended_at FROM calls"
                + (" WHERE " + " AND ".join(where) if where else "")
                + " ORDER BY started_at DESC LIMIT ?")
@@ -543,7 +555,9 @@ class Store:
                 tuple(vals))
 
     def steps(self, trace_id: str) -> list[dict[str, Any]]:
-        return self._all("SELECT * FROM trace_steps WHERE trace_id=? ORDER BY id", (trace_id,))
+        return self._all("""SELECT s.*, c.model, c.model_source, c.effort, c.effort_source
+                            FROM trace_steps s LEFT JOIN calls c ON s.call_id=c.id
+                            WHERE s.trace_id=? ORDER BY s.id""", (trace_id,))
 
     # ---- 定时任务 ----
     def schedule_last(self, sid: str) -> float | None:
@@ -577,8 +591,10 @@ class Store:
         if not trace_ids:
             return out
         rows = self._all(
-            f"""SELECT trace_id, at, kind, stage, status, platform, agent_id, substr(summary, 1, 160) AS summary
-                FROM trace_steps WHERE trace_id IN ({','.join('?' * len(trace_ids))}) ORDER BY id""",
+            f"""SELECT s.trace_id, s.at, s.kind, s.stage, s.status, s.platform, s.agent_id,
+                       substr(s.summary, 1, 160) AS summary, c.model, c.model_source, c.effort, c.effort_source
+                FROM trace_steps s LEFT JOIN calls c ON s.call_id=c.id
+                WHERE s.trace_id IN ({','.join('?' * len(trace_ids))}) ORDER BY s.id""",
             tuple(trace_ids))
         for r in rows:
             out[r["trace_id"]].append(r)

@@ -24,6 +24,8 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 | 有问题 | 问用户 | 一般的话 `hub_send(agent_id, "parent", ...)`；要上级确认/审核才能继续时用 `hub_ask(agent_id, question)`，不要 hub_send 后空等 |
 | 结束 | `hub_status(agent_id, "done")` | `hub_done(agent_id, summary)`，最终回复只写结论 |
 
+知道自己的模型或思考强度时，可在 `hub_register` 填写 `model` 或 `effort`。
+
 `platform` 填 `claude`、`codex`、`codex-deepseek` 或 `antigravity`。
 `antigravity` 最便宜（默认 flash 模型），适合查资料、读代码、整理清单这类简单子任务；它要求 Antigravity 开着且桥接在线，`hub_agents` 的 `callable_platforms` 里没有它就换别的平台。
 调 antigravity 时可加 `model`：`flash_lite`、`flash`（默认）、`pro`，或 Antigravity 里的具体模型名（例如 `gemini-4-hydrogen-xhigh`；写 `hydrogen xhigh` 会自动补全成它）。模型名不存在时 Antigravity 会改用 flash。
