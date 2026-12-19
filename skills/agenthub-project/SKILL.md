@@ -20,6 +20,7 @@ description: 需要多个 agent 各担一职完成一件事时使用（用户说
 - 只有一件事、一个人能做完：用普通 `hub_call`，不要组队。每多一个 agent 就多一份 token。
 - 小队的固定开销：每次请求都要重发约 2.3 万到 3.1 万 token 的固定上下文（多数命中缓存），组长派人、等结果也各算一次请求。实测两个子 agent 做一个极小的检查，去掉缓存后约 5 万 token。任务要读的内容明显多于这个量才值得组队。
 - 两者可以套用：合作项目里平台为 `codex` 的角色可以再带 `team`。
+- 项目里审查不通过会马上自动返工，不会停下来等范围检查。要求每次核对完范围才能继续的任务，用普通 `hub_call` 一次一次派。
 - 用户说"让 codex 发起多个 agent"就用 Codex 小队；说"几个工具一起做"就用合作项目。
 
 ## 2. 划分职责
@@ -72,13 +73,13 @@ hub_project_start(
 
 跟进：
 
-1. `hub_project(project_id, wait_sec=50)`，有角色状态变化就返回。不要更短间隔轮询。
+1. `hub_project(project_id, wait_sec=50)`，有角色状态变化就返回。不要更短间隔轮询。每次看到写角色的新 `call_id` 就记下来：返工或重试后它会换成新的，旧的查不全。
 2. 写文件的角色会等用户在控制台批准。告诉用户去「待你决定」，不要重复发起。
 3. 角色状态是 `waiting_for_parent`：用它的 `call_id` 调 `hub_continue(caller_id, call_id, reply)`。
 4. 项目 `need_human`：审查返工一轮后仍不通过，或审查者没给结论。把意见汇报给用户，由用户决定：
    - 按用户意见再改一轮：`hub_project_retry(caller_id, project_id, note="<用户的意见>")`。
    - 接受现状继续：只能由用户在控制台「合作项目」页点，agent 不能替用户接受。
-5. 有角色 `failed`：先看原因，问题排除后 `hub_project_retry(caller_id, project_id)`，只重跑没完成的角色。不要了就 `hub_project_cancel(caller_id, project_id)`。
+5. 有角色 `failed`：先看原因和写角色的范围检查结果，问题排除后 `hub_project_retry(caller_id, project_id)`，只重跑没完成的角色。不要了就 `hub_project_cancel(caller_id, project_id)`。
 6. 服务重启后项目会变成 `interrupted`，不会自动重跑，需要 `hub_project_retry`。
 7. 并行写文件时，结果里可能出现 `scope_check: shared(N)`：有 N 个改动落在别的角色的写入范围里，平台分不清是谁改的。看 diff 确认。
 
@@ -119,5 +120,5 @@ hub_call(caller_id, platform="codex", responsibility="多角度审查支付模�
 全部角色 `done` 不等于目标达成。主 agent 收尾时：
 
 1. 对照 `goal` 逐条核对，读改动，自己跑一遍完成标准里的命令。
-2. 看有没有 `scope_violations`、`encoding_issues`、`not_spawned`。
+2. 看有没有 `scope_violations`、`scope_report`、`encoding_issues`、`not_spawned`。项目摘要里没有范围信息，要用写角色的 `call_id` 调 `hub_result` 看，返工和重试前的那几次也要看，漏掉的标明未核实。处理办法见 `agenthub-lead` 第 3 节。
 3. 向用户汇报：每个角色做了什么、检查证据、还剩什么风险。不要 commit 或 push，除非用户要求。

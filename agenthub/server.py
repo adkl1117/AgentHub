@@ -27,7 +27,7 @@ from .autopilot import Autopilot
 from .config import REPO_ROOT, Settings, load_agents
 from .limits import Limits
 from .projects import Projects
-from . import runner
+from . import runner, scope
 from .runner import RunResult, antigravity_model, can_resume, run_agent, utf8_env
 from . import __version__
 from .instance import AlreadyRunning, acquire_lock, bind_socket, port_in_use
@@ -134,6 +134,51 @@ def _under(child: str, parent: str) -> bool:
         return False
 
 
+def _protected_report(old, before, after=None, error="", wide=False):
+    """占位和最终报告都从上一轮结果构造，避免占位错误混入最终结果。"""
+    last = after or before
+    done = min(before.dirs_done, last.dirs_done)
+    errors = list(dict.fromkeys(old.get("errors", []) + before.errors + last.errors))
+    if error:
+        errors = [error] + [e for e in errors if e != error]
+    return {
+        "complete": bool(after and before.complete and after.complete and not error and old.get("complete", True)),
+        "dirs": f"{done}/{before.dirs_total}", "files": len(last.files),
+        "elapsed": round(old.get("elapsed", 0) + before.elapsed + (after.elapsed if after else 0), 4),
+        "wide_scope": wide or old.get("wide_scope", False), "errors": errors[:10],
+        "rounds": old.get("rounds", 0) + 1,
+        "examples": {k: list(v) for k, v in old.get("examples", {}).items()},
+        **{k: old.get(k, 0) for k in ("allowed", "shared", "outside")},
+    }
+
+
+def _classify(report, root, changes, paths, others):
+    for action, files in zip(("新增", "修改", "删除"), changes):
+        for rel in files:
+            path = _norm(str(root / rel))
+            if any(_under(path, p) for p in paths):
+                kind = "allowed"
+            elif any(_under(path, p) for p in others):
+                kind = "shared"
+            else:
+                kind = "outside"
+            report[kind] += 1
+            samples = report["examples"].setdefault(kind, [])
+            if len(samples) < 5:
+                samples.append(f"{action} {rel}")
+    return report
+
+
+def _protected_warning(c):
+    report = json.loads(c.get("scope_report") or "{}")
+    if not report or (report["complete"] and not report["outside"]):
+        return ""
+    warning = f"⚠ 受保护目录：范围外候选 {report['outside']} 个文件"
+    if not report["complete"]:
+        warning += "，检查不完整"
+    return warning
+
+
 def _git_state(cwd: str) -> tuple[str, set[str]] | None:
     """(仓库根目录, 当前有改动/未跟踪的文件集合)；不是 git 仓库或失败返回 None。"""
     try:
@@ -216,6 +261,9 @@ class Hub:
     def recover_after_restart(self) -> None:
         """启动时处理上次没跑完的调用：标成 interrupted，子 agent 记为 failed。"""
         for c in self.store.interrupt_running(INTERRUPT_MSG):
+            warning = _protected_warning(c)
+            if warning:
+                self._notify(c["caller_id"], f"{c['id']} {warning}")
             self.store.close_team(c["callee_id"], "failed")
             self.store.set_status(c["callee_id"], "failed", note="服务重启中断", summary=INTERRUPT_MSG)
         self._expire_waiting()  # waiting_for_parent 的调用重启后保留（会话 id 在库里，仍可 resume）
@@ -240,7 +288,13 @@ class Hub:
     def _finish_call(self, call_id: str, status: str, summary: str, output: str,
                      tokens: int | None = None) -> None:
         """统一收尾：写库，再把完整输出落到文件。写文件失败不影响调用结果。"""
-        viol = json.loads((self.store.call(call_id) or {}).get("scope_violations") or "[]")
+        c = self.store.call(call_id) or {}
+        warning = _protected_warning(c)
+        if warning:
+            summary += "\n" + warning
+            if status == "cancelled":
+                self._notify(c["caller_id"], f"{call_id} {warning}")
+        viol = json.loads(c.get("scope_violations") or "[]")
         if viol and status != "cancelled":
             summary += f"\n⚠ 越界改动：{len(viol)} 个文件"
         enc = json.loads((self.store.call(call_id) or {}).get("encoding_issues") or "[]")
@@ -476,6 +530,47 @@ class Hub:
     def _notify(self, to_id: str, text: str) -> None:
         self.store.send("agenthub", to_id, text)   # 系统消息，发件人不是真实 agent
 
+    async def _protected_start(self, c, paths):
+        old = json.loads(c.get("scope_report") or "{}")
+        before = scope.Snapshot()
+        wide = False
+        stage = "配置"
+        try:
+            config = await asyncio.to_thread(scope.load, self.s.scope_file)
+            if config is None or not config.matches(c["cwd"]):
+                return None
+            wide = any(_under(_norm(str(config.root)), p) for p in paths)
+            stage = "开始检查"
+            before = await asyncio.to_thread(scope.snapshot, config)
+        except Exception as exc:
+            report = _protected_report(old, before, error=f"{stage}错误：{exc}", wide=wide)
+            self.store.update_call(c["id"], scope_report=json.dumps(report))
+            self._notify(c["caller_id"], f"{c['id']} ⚠ 受保护目录检查不完整，{stage}错误")
+            return None
+        pending = _protected_report(old, before, error="结束检查未完成", wide=wide)
+        self.store.update_call(c["id"], scope_report=json.dumps(pending))
+        return config, before, old, wide
+
+    async def _protected_end(self, c, paths, state):
+        config, before, old, wide = state
+        after = None
+        try:
+            after = await asyncio.to_thread(scope.snapshot, config)
+            rows = self.store.overlapping_writes(c["id"], c["started_at"], time.time())
+            others = [p for row in rows for p in json.loads(row["write_paths"])]
+            changes = await asyncio.to_thread(scope.diff, before, after)
+            incomplete = not (before.complete and after.complete)
+            report = await asyncio.to_thread(_classify, _protected_report(old, before, after, wide=wide),
+                                             config.root, changes, paths, others)
+        except Exception as exc:
+            incomplete = True
+            report = _protected_report(old, before, after, f"结束检查错误：{exc}", wide)
+        if self.store.call(c["id"])["status"] != "cancelled":
+            self.store.update_call(c["id"], scope_report=json.dumps(report))
+            if incomplete or report["outside"] > old.get("outside", 0):
+                warning = _protected_warning(self.store.call(c["id"]))
+                self._notify(c["caller_id"], f"{c['id']} {warning}")
+
     async def _scope_check(self, call_id: str, cwd: str, before: tuple | None) -> tuple[str, list[str]] | None:
         """结束时对比 git 状态：新出现的改动文件不在写入范围内就记为越界（不回滚）。"""
         c = self.store.call(call_id) or {}
@@ -606,6 +701,8 @@ class Hub:
         enc = json.loads(c.get("encoding_issues") or "[]")
         if enc:
             r["encoding_issues"] = enc[:20]
+        if c.get("scope_report"):
+            r["scope_report"] = json.loads(c["scope_report"])
         viol = json.loads(c.get("scope_violations") or "[]")
         if viol:
             r["scope_violations"] = viol[:20]
@@ -918,8 +1015,15 @@ class Hub:
                 if not r["decision"]]
 
     def _sub_prompt(self, sub_id: str, caller_id: str, platform: str, task: str,
-                    write_paths: list[str] | None = None, team: list[dict] | None = None) -> str:
+                    write_paths: list[str] | None = None, team: list[dict] | None = None, *, cwd: str) -> str:
         a = self.store.agent(sub_id)
+        note = f".agenthub/notes/{sub_id}.md"
+        if not write_paths:
+            instruction = "只读任务：不写任何文件，包括笔记；结论和依据写在最终回复里。"
+        elif any(_under(_norm(os.path.join(cwd, note)), p) for p in write_paths):
+            instruction = f"过程记录写到 {note}。"
+        else:
+            instruction = "不写笔记文件。"
         scope = (f"只允许修改：{'、'.join(write_paths)}，越界会被平台记录并报告给上级。\n"
                  + "在 PowerShell 里写文件用 -Encoding utf8（或 [IO.File]::WriteAllText 指定 UTF8），"
                    "不要用 > 重定向写中文。\n" if write_paths else "")
@@ -932,11 +1036,11 @@ class Hub:
         return (
             f"[AgentHub] 你是子 agent，agent_id={sub_id}，平台={platform}，上级={caller_id}。\n"
             f"职责：{a['responsibility'] if a else ''}\n"
-            "按 agenthub-protocol skill 工作：自己的过程记录写到 .agenthub/notes/<agent_id>.md；"
+            f"按 agenthub-protocol skill 工作。{instruction}"
             "一般的话用 hub_send(to_id='parent')；结束前调用 hub_done(agent_id, summary<=500字)。"
             "需要上级确认/审核时用 hub_ask(agent_id, question)，别用 hub_send 后空等；"
             "命令行下 hub_ask 后直接结束本轮，上级答复后会唤醒你继续。"
-            "最终回复只写结论和产出文件路径。\n" + scope + "\n任务：\n" + task
+            "最终回复写结论、依据和产出文件路径。\n" + scope + "\n任务：\n" + task
         )
 
     async def _run(self, call_id: str, sub_id: str, caller_id: str, platform: str, task: str,
@@ -955,8 +1059,11 @@ class Hub:
                 paths = json.loads((self.store.call(call_id) or {}).get("write_paths") or "[]") if write else []
                 before = await asyncio.to_thread(_git_state, cwd) if paths else None
                 c0 = self.store.call(call_id) or {}
+                protected = await self._protected_start(c0, paths) if write else None
+                if self.store.call(call_id)["status"] == "cancelled":
+                    return
                 team = json.loads(c0.get("team") or "[]")
-                prompt = task if resume_session else self._sub_prompt(sub_id, caller_id, platform, task, paths, team)
+                prompt = task if resume_session else self._sub_prompt(sub_id, caller_id, platform, task, paths, team, cwd=cwd)
                 kw = {k: v for k, v in (("resume_session_id", resume_session), ("model", c0.get("model_req")),
                                         ("effort", c0.get("effort"))) if v}
                 try:
@@ -973,6 +1080,11 @@ class Hub:
             c = self.store.call(call_id) or {}
             if c.get("status") == "cancelled":
                 return   # 已被取消，收尾由 cancel 做过了，这里只清理
+            if protected:
+                await self._protected_end(c, paths, protected)
+                c = self.store.call(call_id) or {}
+                if c.get("status") == "cancelled":
+                    return
             changed = await self._scope_check(call_id, cwd, before)
             await self._encoding_check(call_id, changed, res.output)
             if (self.store.call(call_id) or {}).get("status") == "cancelled":
@@ -1037,9 +1149,9 @@ class Hub:
         spec = self.specs[platform]
         paths = json.loads((self.store.call(call_id) or {}).get("write_paths") or "[]") if write else []
         before = await asyncio.to_thread(_git_state, cwd) if paths else None
-        prompt = self._sub_prompt(sub_id, caller_id, platform, task, paths) + (
+        prompt = self._sub_prompt(sub_id, caller_id, platform, task, paths, cwd=cwd) + (
             f"\n\n工作目录：{cwd}（用绝对路径读文件）。"
-            + ("可以修改工作目录里的文件。" if write else "只读：不要修改任何文件。")
+            + ("仅限上述写入范围。" if write else "只读：不要修改任何文件。")
             + "完成后务必先调用 agenthub 的 hub_done 交回结论，否则上级拿不到结果。")
         self.bridge_jobs.setdefault(platform, []).append({
             "call_id": call_id, "sub_agent_id": sub_id, "prompt": prompt, "cwd": cwd,
@@ -1243,6 +1355,8 @@ class Hub:
             if c["write_decision"]:
                 r["write_decision"] = c["write_decision"]
             r.update(self._call_extras(c))
+            if "scope_report" in r:
+                r["scope_report"].pop("examples", None)
             if c["status"] == "waiting_for_parent":
                 r["question"] = _clip(c["question"] or "", 100)
             out.append(r)

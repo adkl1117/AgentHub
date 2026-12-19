@@ -1,0 +1,13 @@
+{
+  "root": "D:\\Projects\\workspace",
+  "watch": [
+    "app",
+    "app-backup",
+    "app/runtime/nested-repo"
+  ],
+  "prune": [
+    "app/runtime"
+  ],
+  "max_entries": 20000,
+  "max_seconds": 2.0
+}

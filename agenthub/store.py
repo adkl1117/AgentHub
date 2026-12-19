@@ -143,6 +143,7 @@ CALL_MIGRATIONS = {
     "write_decision": "TEXT", # 写权限审批结果：allow|readonly|deny|timeout
     "write_paths": "TEXT",    # 写入范围（规范化路径的 JSON 列表），进行中的调用据此判断冲突
     "scope_violations": "TEXT",  # 越界改动的文件（JSON 列表）
+    "scope_report": "TEXT",  # 受保护目录检查摘要（JSON）
     "scope_check": "TEXT",    # ok | violations | shared(N) | skipped(非 git 仓库)
     "model": "TEXT",          # 实际（或请求的/默认的）模型
     "model_req": "TEXT",      # 请求的模型，续跑时沿用
@@ -404,7 +405,7 @@ class Store:
             self.log_comm(c["callee_id"], c["caller_id"], "result", len(output), call_id=call_id)
 
     CALL_FIELDS = {"status", "question", "asked_at", "session_id", "cwd", "write_flag", "timeout_s", "write_decision",
-                   "write_paths", "scope_violations", "scope_check",
+                   "write_paths", "scope_violations", "scope_check", "scope_report",
                    "model", "model_req", "effort", "effort_source", "model_source", "encoding_issues",
                    "output", "tokens", "tokens_source", "team"}
 
@@ -496,7 +497,7 @@ class Store:
         if statuses:
             where.append(f"status IN ({','.join('?' * len(statuses))})"); args.extend(statuses)
         sql = ("SELECT id, caller_id, callee_id, platform, responsibility, status, question, tokens, team, "
-               "write_decision, scope_violations, scope_check, model, effort, effort_source, model_source, "
+               "write_decision, scope_violations, scope_check, scope_report, model, effort, effort_source, model_source, "
                "encoding_issues, started_at, ended_at FROM calls"
                + (" WHERE " + " AND ".join(where) if where else "")
                + " ORDER BY started_at DESC LIMIT ?")
