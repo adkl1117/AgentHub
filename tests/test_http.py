@@ -1,11 +1,13 @@
 """端到端：真起一个 HTTP 服务，用 MCP 客户端调工具，再检查前端接口。"""
 import asyncio
+import http.client
 import json
 import socket
 import threading
 import time
 import urllib.request
 
+import pytest
 import uvicorn
 
 from agenthub.server import build_app
@@ -13,6 +15,73 @@ from agenthub.server import build_app
 
 def _free_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+
+@pytest.fixture
+def http_address(hub):
+    hub.s.token = "secret"
+    server = uvicorn.Server(uvicorn.Config(build_app(hub), host="127.0.0.1", port=0,
+                                           log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.05)
+        assert server.started
+        yield server.servers[0].sockets[0].getsockname()
+    finally:
+        server.should_exit = True
+        thread.join(5)
+
+
+def _raw_request(address, path, body=None, *, length=None, headers="", timeout=3):
+    method = "GET" if body is None else "POST"
+    if body is not None:
+        headers += f"Content-Length: {len(body) if length is None else length}\r\n"
+    with socket.create_connection(address, timeout=timeout) as sock:
+        sock.sendall((f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                      f"Connection: close\r\n{headers}\r\n").encode())
+        if body:
+            time.sleep(0.01)
+            sock.sendall(body)
+        with http.client.HTTPResponse(sock) as response:
+            response.begin()
+            return response.status, json.loads(response.read())
+
+
+@pytest.mark.parametrize("path,status,error", [
+    ("/api/events", 403, "forbidden"),
+    ("/mcp", 401, "unauthorized"),
+])
+def test_split_rejection(http_address, path, status, error):
+    for _ in range(50):
+        assert _raw_request(http_address, path, b"{}") == (status, {"error": error})
+
+
+def test_rejection_timeout(http_address, monkeypatch):
+    monkeypatch.setattr("agenthub.server._DRAIN_TIMEOUT", 0.1)
+    start = time.monotonic()
+    assert _raw_request(http_address, "/api/events", b"", length=10, timeout=0.8) == (
+        403, {"error": "forbidden"})
+    assert time.monotonic() - start >= 0.09
+
+
+def test_rejection_size_limit(http_address, monkeypatch):
+    monkeypatch.setattr("agenthub.server._DRAIN_LIMIT", 4)
+    monkeypatch.setattr("agenthub.server._DRAIN_TIMEOUT", 5)
+    assert _raw_request(http_address, "/api/events", b"12345", length=10, timeout=1) == (
+        403, {"error": "forbidden"})
+
+
+def test_raw_get_and_post(http_address):
+    assert _raw_request(http_address, "/mcp", timeout=0.8) == (401, {"error": "unauthorized"})
+    status, state = _raw_request(http_address, "/api/state")
+    assert status == 200 and "calls" in state
+    status, result = _raw_request(http_address, "/api/events", b'{"kind":"issue","title":"test"}',
+                                  headers="X-AgentHub: 1\r\nContent-Type: application/json\r\n")
+    assert status == 200 and result["trace_id"]
 
 
 def test_mcp_over_http(hub, tmp_path):
