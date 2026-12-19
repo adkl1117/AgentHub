@@ -38,10 +38,10 @@ NO_CACHE = {"Cache-Control": "no-store"}  # 页面更新后浏览器不要用旧
 
 INSTRUCTIONS = (
     "合作项目见 agenthub-project skill。"
-    "AgentHub：多 agent 传话与调用。先 hub_register 拿 agent_id；状态变化用 hub_status；"
+    "主 agent 先 hub_register 拿 agent_id，详见 agenthub-protocol skill。状态变化用 hub_status；"
     "传话用 hub_send/hub_inbox（只写结论，<=2000字）；派活用 hub_call 再 hub_result；"
     "子 agent 完成时 hub_done(summary<=500字)。发现需要处理的问题用 hub_event 报给自动化中台。"
-    "详细准则见 agenthub-protocol skill；自动派出的工单按 agenthub-worker skill。"
+    "AgentHub 派出的子 agent 按任务开头的规则做，不用先登记。自动工单按 agenthub-worker skill。"
 )
 
 
@@ -341,6 +341,8 @@ class Hub:
         c = self.store.call(call_id)
         if not c:
             return {"error": f"未知 call_id {call_id}"}
+        if self.specs.get(c["platform"], {}).get("mode") != "bridge":
+            return {"error": "仅桥接平台调用可更新"}
         if status not in ("started", "finished", "failed"):
             return {"error": "status 只能是 started|finished|failed"}
         self.bridge_events[call_id] = {"status": status, "info": _clip(info, 2000)}
@@ -714,7 +716,8 @@ class Hub:
                    cwd: str, write: bool = False, timeout_min: int | None = None,
                    grant_write: bool = False, model: str = "",
                    write_paths: list[str] | None = None, effort: str = "",
-                   requires: list[str] | None = None, team: list[dict] | None = None) -> dict:
+                   requires: list[str] | None = None, team: list[dict] | None = None,
+                   resume_call_id: str = "") -> dict:
         """grant_write 只由自动化中台按规则传入（规则 mode=pr，且 cwd 是工单的 worktree）。
         其它 write=True 的调用：开了全局开关 AGENTHUB_ALLOW_WRITE 就直接写；否则先挂在控制台
         「待你决定」里，等用户对这一个请求选 允许写入 / 只读运行 / 拒绝。"""
@@ -755,9 +758,35 @@ class Hub:
         if bridged and not self.bridge_online(platform):
             return {"error": f"{platform} 的桥接不在线：请先打开 {platform} 并启用 AgentHub 桥接"
                              "（见 config/snippets/antigravity.md），或换别的平台"}
+        # 校验到 start_call 占用之间不能 await，审批和排队时也禁止分叉。
+        old = None
+        if resume_call_id:
+            old = self.store.call(resume_call_id)
+            spec = self.specs[platform]
+            if not old or old["caller_id"] != caller_id:
+                return {"error": "原调用不存在或 caller_id 不同"}
+            if old["platform"] != platform or not old["cwd"] or _norm(old["cwd"]) != _norm(cwd):
+                return {"error": "续跑要求 platform 和 cwd 相同"}
+            if old["status"] != "done" or not old["session_id"]:
+                return {"error": "原调用必须已完成且有 session_id"}
+            if bridged or not runner.can_resume(spec) or old["team"] or team:
+                return {"error": "平台不支持续跑或调用带 team"}
+            if old["write_flag"] != int(write) or (write and set(paths) != set(json.loads(old["write_paths"] or "[]"))):
+                return {"error": "续跑要求 write 和 write_paths 相同"}
+            if not old["ended_at"] or time.time() - old["ended_at"] > spec.get("resume_within_min", 20) * 60:
+                return {"error": "原调用已超过续跑时限"}
+            if spec.get("tokens_cumulative") and old["session_tokens"] is None:
+                return {"error": "原调用缺少 session_tokens"}
+            model, effort = (model or "").strip(), (effort or "").strip()
+            old_model, old_effort = old["model_req"] or "", old["effort"] or ""
+            if (model and model != old_model) or (effort and effort != old_effort):
+                return {"error": "续跑要求 model 和 effort 相同"}
+            model, effort = old_model, old_effort
+            if not self.store.session_available(old):
+                return {"error": "会话正在使用或原调用不是最新一次调用"}
         sub = self.store.register(platform, _clip(responsibility, 200), role="sub",
                                   parent_id=caller_id, status="waiting")
-        call_id = self.store.start_call(caller_id, sub["id"], platform, sub["responsibility"])
+        call_id = self.store.start_call(caller_id, sub["id"], platform, sub["responsibility"], old)
         self.store.set_status(caller_id, "waiting", note=f"等待 {sub['id']}")
         self.store.update_call(call_id, cwd=cwd, team=json.dumps(team, ensure_ascii=False) if team else None)
         if write:
@@ -777,14 +806,14 @@ class Hub:
         effort_source = ""
         if effort:
             effort_source = "requested" if not bridged and self.specs[platform].get("effort_args") else "ignored"
-        elif not bridged:
+        elif not bridged and not old:
             spec = self.specs[platform]
             readonly = spec.get("default_effort_readonly") if not write else None
             effort = str(readonly or spec.get("default_effort") or "").strip()
             if effort:
                 effort_source = "default"
         asked_model = bool(model)
-        if not bridged:   # 命令行平台：没指定就用 agents.json 的 default_model
+        if not bridged and not old:   # 命令行平台：没指定就用 agents.json 的 default_model
             model = model or str(self.specs[platform].get("default_model") or "").strip()
         shown_model = model or self.specs[platform].get("model", "")
         model_source = "requested" if asked_model else "default"
@@ -809,11 +838,14 @@ class Hub:
         t = asyncio.create_task(coro)
         self.tasks.add(t)
         t.add_done_callback(self.tasks.discard)
+        result = {"call_id": call_id, "sub_agent_id": sub["id"]}
+        if old:
+            result["resumed_from"] = resume_call_id
         if ask:
-            return {"call_id": call_id, "sub_agent_id": sub["id"], "write": "pending",
+            return {**result, "write": "pending",
                     "note": "写权限要等用户在 AgentHub 控制台批准；用 hub_result 等结果即可，"
                             "用户也可能改成只读运行或拒绝"}
-        return {"call_id": call_id, "sub_agent_id": sub["id"]}
+        return result
 
     def _start(self, job: tuple, write: bool):
         call_id, sub_id, caller_id, platform, task, cwd, timeout_s, model = job
@@ -883,7 +915,7 @@ class Hub:
         live = call_id in self.ask_waiting and fut is not None and not fut.done()
         resume = (not live and c.get("session_id") and spec.get("mode") != "bridge"
                   and can_resume(spec) and c.get("cwd") and os.path.isdir(c["cwd"]))
-        if not live and not resume and call_id in self.running_cli:
+        if not live and call_id in self.running_cli:
             return {"error": "子 agent 这一轮还没结束，几秒后再 hub_continue"}
         self.store.update_call(call_id, status="running", question=None, asked_at=None)
         self.store.set_status(sub_id, "working", note="上级已答复")
@@ -942,6 +974,7 @@ class Hub:
                else f"等了 {self.WRITE_ASK_SEC // 60} 分钟没人授权写权限，子 agent 没有启动")
         try:
             self.running_cli.discard(call_id)
+            self.store.update_call(call_id, resumed_from=None, session_id=None)
             self._finish_call(call_id, "failed", why, why, None)
             self.store.set_status(sub_id, "failed", note=why, summary=why)
             caller = self.store.agent(caller_id)
@@ -1018,29 +1051,39 @@ class Hub:
                     write_paths: list[str] | None = None, team: list[dict] | None = None, *, cwd: str) -> str:
         a = self.store.agent(sub_id)
         note = f".agenthub/notes/{sub_id}.md"
+        bridge = self.specs.get(platform, {}).get("mode") == "bridge"
         if not write_paths:
-            instruction = "只读任务：不写任何文件，包括笔记；结论和依据写在最终回复里。"
+            instruction = "只读任务：不写任何文件，包括笔记" + ("。" if bridge else "；结论和依据写在最终回复里。")
         elif any(_under(_norm(os.path.join(cwd, note)), p) for p in write_paths):
             instruction = f"过程记录写到 {note}。"
         else:
             instruction = "不写笔记文件。"
-        scope = (f"只允许修改：{'、'.join(write_paths)}，越界会被平台记录并报告给上级。\n"
+        scope = (f"只允许修改：{'、'.join(write_paths)}，越界会被平台记录并报告给上级。"
+                 "要改范围外的文件先用 hub_ask 问上级。\n"
                  + "在 PowerShell 里写文件用 -Encoding utf8（或 [IO.File]::WriteAllText 指定 UTF8），"
                    "不要用 > 重定向写中文。\n" if write_paths else "")
         if team:
             scope += ("你是组长，每个角色各派一个子 agent，能并行就并行，有先后依赖按顺序。"
-                      "不要替他们干，写文件时给每个角色分配不重叠的文件，等全部完成再汇总，最后调用 hub_done。\n")
+                      "不要替他们干，写文件时给每个角色分配不重叠的文件，等全部完成再汇总。\n")
             for role in team:
                 scope += (f"agent_type={role['name']} task_name={role['name']}：{role['responsibility']}\n"
                           f"{role.get('instructions', '')}\n")
+        else:
+            scope += "原则上自己完成，不往下派活。\n"
+        report = ("桥接平台最终回复交不回来，上级必须知道的都写进 summary。" if bridge else
+                  "summary 要能独立看懂（做了什么、结果、产出在哪）。最终回复写结论、依据和产出文件路径，"
+                  "依据和细节只写在最终回复，不重复摘要。")
         return (
             f"[AgentHub] 你是子 agent，agent_id={sub_id}，平台={platform}，上级={caller_id}。\n"
             f"职责：{a['responsibility'] if a else ''}\n"
-            f"按 agenthub-protocol skill 工作。{instruction}"
-            "一般的话用 hub_send(to_id='parent')；结束前调用 hub_done(agent_id, summary<=500字)。"
-            "需要上级确认/审核时用 hub_ask(agent_id, question)，别用 hub_send 后空等；"
-            "命令行下 hub_ask 后直接结束本轮，上级答复后会唤醒你继续。"
-            "最终回复写结论、依据和产出文件路径。\n" + scope + "\n任务：\n" + task
+            "规则已写全，不用读 agenthub-protocol skill，不用 hub_register。"
+            f"hub_status 只在长任务换阶段时用，短任务不用。{instruction}\n"
+            "一般的话用 hub_send(to_id='parent')，要上级决定才能继续时用 hub_ask(agent_id, question)。"
+            "命令行下 hub_ask 后直接结束本轮，上级答复后会唤醒你。\n"
+            "做不下去就写明卡在哪、试过什么，不要瞎猜。"
+            f"结束前调用 hub_done(agent_id, summary<=500字)。{report}"
+            "引用写 路径:行号，不贴大段代码和日志。PowerShell 读中文文件加 -Encoding UTF8。\n"
+            + scope + "\n任务：\n" + task
         )
 
     async def _run(self, call_id: str, sub_id: str, caller_id: str, platform: str, task: str,
@@ -1064,7 +1107,12 @@ class Hub:
                     return
                 team = json.loads(c0.get("team") or "[]")
                 prompt = task if resume_session else self._sub_prompt(sub_id, caller_id, platform, task, paths, team, cwd=cwd)
-                kw = {k: v for k, v in (("resume_session_id", resume_session), ("model", c0.get("model_req")),
+                session = resume_session or c0.get("session_id")
+                if session and not resume_session:
+                    prompt = ("这是同一会话里新的一次 AgentHub 调用。之前的 agent_id、上级、写入范围、"
+                              "笔记路径和交付结果都作废，以下面为准。之前读过的文件可能已变，要用到的请重新读。\n"
+                              + prompt)
+                kw = {k: v for k, v in (("resume_session_id", session), ("model", c0.get("model_req")),
                                         ("effort", c0.get("effort"))) if v}
                 try:
                     if team:
@@ -1093,8 +1141,9 @@ class Hub:
                 self.store.update_call(call_id, model=res.model, model_source="reported")
             if res.effort:
                 self.store.update_call(call_id, effort=res.effort, effort_source="reported")
-            prev = c.get("tokens")   # 续跑时 token 累加，不覆盖
-            tokens = res.tokens if prev is None else (prev + (res.tokens or 0))
+            if res.session_id:
+                self.store.update_call(call_id, session_id=res.session_id)
+            prev = c.get("tokens")
             if team:
                 self.store.close_team(sub_id, "done" if res.status == "done" else "failed")
                 # 同一会话的 rollout 是累计值，按线程重算，避免续跑重复记账。
@@ -1104,6 +1153,19 @@ class Hub:
                     self.store._x("UPDATE agents SET tokens=? WHERE id=?", (leader, sub_id))
                 usage = [leader] + [a["tokens"] for a in self.store.team_members(sub_id)]
                 tokens = sum(n for n in usage if n is not None) if any(n is not None for n in usage) else None
+            elif self.specs[platform].get("tokens_cumulative"):
+                base = c["session_tokens_base"]
+                tokens = prev
+                # 换会话、缺数或回退时保留已确认用量，但不能再用旧累计值跨调用续跑。
+                changed = session and res.session_id and session != res.session_id
+                if not changed and res.tokens is not None and res.tokens >= max(
+                        c["session_tokens"] or 0, base + (prev or 0)):
+                    tokens = res.tokens - base
+                    self.store.update_call(call_id, session_tokens=res.tokens)
+                else:
+                    self.store.update_call(call_id, session_tokens=None)
+            else:
+                tokens = res.tokens if prev is None else prev + (res.tokens or 0)
             output = res.output
             if resume_session and c.get("output"):   # 续跑：保留提问那轮的输出，完整过程都在
                 output = f"{c['output']}\n\n{RESUME_SEP}\n\n{res.output}"
@@ -1111,8 +1173,7 @@ class Hub:
             if c.get("status") == "waiting_for_parent" and res.status == "done" and not sub_done:
                 # 子 agent 提问后正常结束本轮：不收尾，留着会话 id 等上级 hub_continue
                 # （若它提问后没停、继续干完并 hub_done，就按正常完成收尾）
-                self.store.update_call(call_id, session_id=res.session_id or c.get("session_id"),
-                                       output=output, tokens=tokens)
+                self.store.update_call(call_id, output=output, tokens=tokens)
                 self.store.set_status(sub_id, "waiting", note="等上级答复")
                 return
             sub = self.store.agent(sub_id) or {}
@@ -1400,6 +1461,7 @@ class Hub:
         self.store.set_status(agent_id, "done", summary=summary)
         late = self.store.interrupted_call_of(agent_id)  # 重启中断后迟到的交回
         if late:
+            self.store.update_call(late["id"], session_id=None)
             self._finish_call(late["id"], "done", summary, summary, late["tokens"])
         return {"ok": True}
 
@@ -1479,13 +1541,16 @@ def build_server(hub: Hub) -> MCPServer:
                           "write=true 时，若用户没开全局写权限，会先等用户在控制台批准这一个请求"
                           "（可能被改成只读或拒绝），照常用 hub_result 等结果。"
                           "write=true 时用 write_paths 写明可改的文件/目录（相对 cwd 或绝对路径，缺省为整个 cwd）；"
-                          "和进行中调用的写入范围重叠会被拒绝，越界改动会被记录并通知你。")
+                          "和进行中调用的写入范围重叠会被拒绝，越界改动会被记录并通知你。"
+                          "返工或复审同一件事时传 resume_call_id=上一轮 call_id，接着原会话做，task 只写新要求；接不上会报错，改为新开。")
     async def hub_call(caller_id: str, platform: str, responsibility: str, task: str, cwd: str,
                        write: bool = False, timeout_min: int = 10, model: str = "",
                        write_paths: list[str] | None = None, effort: str = "",
-                       requires: list[str] | None = None, team: list[dict] | None = None) -> dict:
+                       requires: list[str] | None = None, team: list[dict] | None = None,
+                       resume_call_id: str = "") -> dict:
         return await hub.call(caller_id, platform, responsibility, task, cwd, write, timeout_min,
-                              model=model, write_paths=write_paths, effort=effort, requires=requires, team=team)
+                              model=model, write_paths=write_paths, effort=effort, requires=requires, team=team,
+                              resume_call_id=resume_call_id)
 
     @mcp.tool(description="预检平台环境：check 留空跑平台配置的预检；check=一条命令则在该平台同样的只读沙箱里试跑它。"
                           "返回 ok/exit_code/output。派活前不确定能力（matlab、网络等）时用。")

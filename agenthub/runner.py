@@ -26,7 +26,7 @@ class RunResult:
     status: str      # done | failed | timeout
     output: str      # 子 agent 的最终回复（给调用方看）
     stderr: str = ""
-    tokens: int | None = None  # 本次消耗的 token；拿不到时为 None
+    tokens: int | None = None  # CLI 上报的用量（单轮或会话累计），拿不到时为 None
     session_id: str | None = None  # 会话 id（spec 配了 session_from 才解析），续跑用
     model: str | None = None       # 输出里报告的实际模型（spec 配了 model_from 才解析）
     effort: str | None = None      # CLI 或会话记录报告的实际思考强度
@@ -120,6 +120,8 @@ def build_command(spec: dict, prompt: str, write: bool, outfile: str,
         eargs.extend(a.format(n=len(team)) for a in cfg["args"])
         for role in team:
             eargs.extend(a.format(name=role["name"], file=role["file"]) for a in cfg["role_args"])
+    else:
+        eargs.extend(spec.get("solo_args", []))
     base, has_m = _expand(base, "{model_args}", margs)
     base, has_e = _expand(base, "{effort_args}", eargs)
     base = base + ([] if has_m else margs) + ([] if has_e else eargs)
@@ -181,7 +183,11 @@ def parse_session(spec: dict, stdout: str, stderr: str) -> str | None:
             if isinstance(data, dict) and data.get(key):
                 return str(data[key])
     elif mode.startswith("regex:"):
-        m = re.findall(mode.split(":", 1)[1], f"{stdout}\n{stderr}")
+        pattern = mode.split(":", 1)[1]
+        header = re.search(pattern, stderr or "")
+        if header:
+            return header.group(1)
+        m = re.findall(pattern, stdout or "")
         if m:
             last = m[-1]
             return last if isinstance(last, str) else last[0]

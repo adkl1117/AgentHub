@@ -93,6 +93,7 @@ Open <http://127.0.0.1:8765/>. The left sidebar switches between "Needs you", "P
 - **Conversation**: shown like a chat. ▼ is an order from above, ▲ a report from below; filter by team. Message bodies are gone after reading, so only roles and result summaries remain.
 - **Model and reasoning effort**: every agent and call shows a "model · effort" tag. Hover to see where it came from: reported by the CLI, requested at dispatch, platform default, backfilled from local session logs, or self-reported at `hub_register`. Claude's effort is read from its local session, Codex's from the CLI output (`effort_from` in `config/agents.json`), and Antigravity's model from its local chat database.
 - **Tokens**: read from each tool's output and summed into today's usage. Claude reports `usage` in its JSON, Codex prints `tokens used` at the end. Antigravity calls through the bridge are not counted unless the sub-agent self-reports.
+- **Saving tokens**: every new agent pays for its own fixed instructions and reads the files again, so one agent for several small related questions is cheapest. Single Codex calls switch off Codex's built-in sub-agent tools (`solo_args` in `config/agents.json`), and rework continues in the old session if it ended within 20 minutes (`resume_within_min`).
 - **Limits**: DeepSeek balance via the official `/user/balance` API (needs `DEEPSEEK_API_KEY`); Claude 5-hour and weekly limits from the official status line (run `.venv\Scripts\python scripts\install_claude_statusline.py` once, see `config/snippets/claude-code.md`); Codex 5-hour and weekly limits via Codex's official interface. All refresh every minute. Antigravity has no official query API.
 
 AgentHub never reads any tool's login tokens and never calls private APIs.
@@ -106,9 +107,9 @@ AgentHub never reads any tool's login tokens and never calls private APIs.
 | `hub_agents` | Who is active, what they do, and which platforms can be called. `active_only=false` returns at most the last 50, including finished, failed and expired |
 | `hub_send` / `hub_inbox` | Send and read messages; at most 2000 characters each, deleted after reading |
 | `hub_ask` | Ask the parent (or you) a question and wait for the answer |
-| `hub_call` | Start a sub-agent (`claude` / `codex` / `codex-deepseek` / `antigravity`); returns a `call_id` at once |
+| `hub_call` | Start a sub-agent (`claude` / `codex` / `codex-deepseek` / `antigravity`); returns a `call_id` at once. For rework or a second review, pass `resume_call_id` to carry on in the finished call's session |
 | `hub_result` | Get the result, optionally waiting up to `wait_sec` seconds |
-| `hub_continue` / `hub_cancel` / `hub_calls` | Continue a finished call in the same session, cancel a call, list calls |
+| `hub_continue` / `hub_cancel` / `hub_calls` | Answer a sub-agent that is waiting for you (`waiting_for_parent`) so it carries on in the same session, cancel a call, list calls |
 | `hub_project_start` / `hub_project` / `hub_project_retry` / `hub_project_cancel` | Start a collaboration project, follow it, retry unfinished roles, cancel it |
 | `hub_done` | A sub-agent reports what it finished (at most 500 characters); automation tickets also pass `outcome`; optional `tokens` self-report for bridge platforms |
 | `hub_costs` | Cost of finished calls over `days` days (default 7) by platform and model; also in the console and at `GET /api/costs?days=7` |
@@ -235,6 +236,7 @@ Der Skill [`skills/agenthub-project/SKILL.md`](skills/agenthub-project/SKILL.md)
 - **Gespräche**: wie ein Chat. ▼ ist eine Anweisung von oben, ▲ ein Bericht nach oben; nach Team filterbar. Nachrichtentexte sind nach dem Lesen gelöscht, sichtbar bleiben Rollen und Ergebniszusammenfassungen.
 - **Modell und Denkstufe**: Jeder Agent und jeder Aufruf trägt ein Etikett „Modell · Denkstufe“. Beim Überfahren steht die Quelle: von der CLI gemeldet, beim Aufruf angegeben, Plattform-Standard, aus lokalen Sitzungsprotokollen nachgetragen oder bei `hub_register` selbst angegeben. Claudes Denkstufe kommt aus der lokalen Sitzung, die von Codex aus der CLI-Ausgabe (`effort_from` in `config/agents.json`), das Modell von Antigravity aus dessen lokaler Chat-Datenbank.
 - **Tokens**: aus der Ausgabe jedes Werkzeugs gelesen und zum Tagesverbrauch summiert. Claude meldet `usage` im JSON, Codex gibt am Ende `tokens used` aus. Antigravity-Aufrufe über die Bridge werden nur gezählt, wenn der Sub-Agent selbst meldet.
+- **Tokens sparen**: Jeder neue Agent bezahlt seine festen Anweisungen und liest die Dateien erneut; für mehrere kleine, verwandte Fragen ist ein einziger Agent am günstigsten. Einzelne Codex-Aufrufe schalten die eingebauten Sub-Agent-Werkzeuge von Codex ab (`solo_args` in `config/agents.json`), und Nacharbeit läuft in der alten Sitzung weiter, wenn diese vor höchstens 20 Minuten endete (`resume_within_min`).
 - **Kontingente**: DeepSeek-Guthaben über die offizielle API `/user/balance` (braucht `DEEPSEEK_API_KEY`); Claudes 5-Stunden- und Wochenlimit aus der offiziellen Statuszeile (einmal `.venv\Scripts\python scripts\install_claude_statusline.py` ausführen, siehe `config/snippets/claude-code.md`); Codex' 5-Stunden- und Wochenlimit über die offizielle Codex-Schnittstelle. Alles wird jede Minute aktualisiert. Für Antigravity gibt es keine offizielle Abfrage.
 
 AgentHub liest niemals Anmelde-Tokens der Werkzeuge und ruft keine nicht-öffentlichen APIs auf.
@@ -248,9 +250,9 @@ AgentHub liest niemals Anmelde-Tokens der Werkzeuge und ruft keine nicht-öffent
 | `hub_agents` | Wer aktiv ist, was er tut und welche Plattformen aufrufbar sind. `active_only=false` liefert höchstens die letzten 50, auch beendete, fehlgeschlagene und abgelaufene |
 | `hub_send` / `hub_inbox` | Nachrichten senden und lesen; je höchstens 2000 Zeichen, nach dem Lesen gelöscht |
 | `hub_ask` | Dem Auftraggeber (oder dir) eine Frage stellen und auf die Antwort warten |
-| `hub_call` | Einen Sub-Agenten starten (`claude` / `codex` / `codex-deepseek` / `antigravity`); liefert sofort eine `call_id` |
+| `hub_call` | Einen Sub-Agenten starten (`claude` / `codex` / `codex-deepseek` / `antigravity`); liefert sofort eine `call_id`. Für Nacharbeit oder ein erneutes Review `resume_call_id` angeben, dann geht es in der Sitzung des beendeten Aufrufs weiter |
 | `hub_result` | Ergebnis abrufen, optional bis zu `wait_sec` Sekunden warten |
-| `hub_continue` / `hub_cancel` / `hub_calls` | Einen beendeten Aufruf in derselben Sitzung fortsetzen, einen Aufruf abbrechen, Aufrufe auflisten |
+| `hub_continue` / `hub_cancel` / `hub_calls` | Einem wartenden Sub-Agenten (`waiting_for_parent`) antworten, damit er in derselben Sitzung weiterarbeitet, einen Aufruf abbrechen, Aufrufe auflisten |
 | `hub_project_start` / `hub_project` / `hub_project_retry` / `hub_project_cancel` | Gemeinschaftsprojekt starten, verfolgen, offene Rollen wiederholen, abbrechen |
 | `hub_done` | Ein Sub-Agent meldet, was er erledigt hat (höchstens 500 Zeichen); Automatisierungs-Tickets geben zusätzlich `outcome` an; optional selbst gemeldete `tokens` für Bridge-Plattformen |
 | `hub_costs` | Kosten beendeter Aufrufe der letzten `days` Tage (Standard 7) nach Plattform und Modell; auch in der Konsole und unter `GET /api/costs?days=7` |
@@ -381,6 +383,7 @@ skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) 把分工
 - **沟通**：按聊天的样子显示。▼ 表示上级下达，▲ 表示下级汇报，可以按团队筛选。消息正文读后就删了，这里只显示职责和结果摘要。
 - **模型和思考强度**：每个 agent 和每次调用旁边都有「模型 · 思考强度」标签，鼠标悬停能看到来源：CLI 实际报告、派活时指定、平台默认配置、从本机会话记录补录，或 agent 在 `hub_register` 时自报。Claude 的思考强度从本机会话读，Codex 的从 CLI 输出读（`config/agents.json` 里的 `effort_from`），Antigravity 的模型从本机对话库读。
 - **token**：从各家输出里读出每次调用花的 token，汇总成今日用量，已完成的调用也会逐条显示。Claude 读 JSON 里的 `usage`；Codex 读结尾的 `tokens used`。经桥接调用的 Antigravity 只有子 agent 自报时才记。
+- **省 token**：每多开一个 agent 就要重付一遍固定说明、重读一遍文件，几个相关的小问题交给一个 agent 最省。单个 Codex 调用会关掉 Codex 自带的派子 agent 功能（`config/agents.json` 的 `solo_args`）；返工在 20 分钟内（`resume_within_min`）接着原会话做。
 - **额度**（每分钟刷新）：
   - DeepSeek 余额：用官方的 `/user/balance` 接口查，需要先设置 `DEEPSEEK_API_KEY`。
   - Claude 的 5 小时和每周限额：来自官方状态栏，运行一次 `.venv\Scripts\python scripts\install_claude_statusline.py` 配置，Claude Code 开着时每分钟推送一次，见 `config/snippets/claude-code.md`。
@@ -398,9 +401,9 @@ skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) 把分工
 | `hub_agents` | 看谁在岗、负责什么，以及可以调用哪些平台；`active_only` 可传 true/false（也认 "true"/"false"），传 false 时最多返回最近 50 条，含已完成、失败和已过期的 |
 | `hub_send` / `hub_inbox` | 传话和收信。单条不超过 2000 字，读后删除 |
 | `hub_ask` | 要上级（或你）确认才能继续时提问并等回答 |
-| `hub_call` | 派一个子 agent（`claude` / `codex` / `codex-deepseek` / `antigravity`），立刻返回 `call_id` |
+| `hub_call` | 派一个子 agent（`claude` / `codex` / `codex-deepseek` / `antigravity`），立刻返回 `call_id`。返工或复审时传 `resume_call_id`，接着已结束那次调用的会话做 |
 | `hub_result` | 查结果，可以等最多 `wait_sec` 秒 |
-| `hub_continue` / `hub_cancel` / `hub_calls` | 在同一会话里续跑已结束的调用、取消调用、列出调用 |
+| `hub_continue` / `hub_cancel` / `hub_calls` | 答复正在等你的子 agent（`waiting_for_parent`），让它在原会话里继续；取消调用；列出调用 |
 | `hub_project_start` / `hub_project` / `hub_project_retry` / `hub_project_cancel` | 发起合作项目、查看进度、重试没完成的角色、取消 |
 | `hub_done` | 子 agent 交差，写"完成了什么"（不超过 500 字）；自动化工单还要传 `outcome`；可选 `tokens`（整数）自报用量，只对拿不到用量的桥接平台（antigravity）生效，成本统计里单独标为自报 |
 | `hub_costs` | 近 `days` 天（默认 7）终态调用的成本：按平台、平台+模型汇总调用数、成败、tokens 总和/平均、平均/总耗时，拿不到 tokens 的调用单独计数；控制台有同样的"成本对比"表，接口 `GET /api/costs?days=7` |

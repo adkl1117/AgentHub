@@ -6,9 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from agenthub.projects import Projects
+from agenthub.projects import Projects, _prompt
 
 FILE = Path(__file__).resolve().parents[1] / "config" / "teams.json"
+
+
+def test_reviewer_rework_prompt():
+    reviewer = dict(task="审查", review_of="A", depends_on=["A"], feedback="C 要求补核边界")
+    text = _prompt(dict(goal="目标"), reviewer, {"A": dict(summary="改动", output_path="a.md")}, resume=True)
+    assert all(s in text for s in (reviewer["feedback"], "重新读", "逐条", "只读审查 A", "VERDICT: <结论>"))
 
 
 @pytest.fixture
@@ -329,4 +335,58 @@ def test_review_resolution(projects, hub, tmp_path, monkeypatch, action):
         assert calls[-2][0] == "publish" and a["summary"] in calls[-2][1]
         if action == "note":
             assert "补文档" in calls[4][1] and "补示例" in calls[4][1]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["pass", "changes", "fallback", "failed"])
+def test_review_resume(projects, hub, tmp_path, monkeypatch, mode):
+    from agenthub.runner import RunResult
+    from test_continue import rspecs
+
+    hub.specs.update(rspecs())
+    seen, attempts = [], []
+    original = hub.call
+
+    async def record(**kw):
+        ans = await original(**kw)
+        attempts.append((kw, ans))
+        return ans
+
+    def agent(spec, prompt, *args, **kw):
+        review = "只读审查" in prompt
+        sid = "review" if review else "build"
+        seen.append((sid, kw.get("resume_session_id")))
+        if mode == "failed" and len(seen) == 3:
+            return RunResult("failed", "启动后失败", tokens=3, session_id=sid)
+        verdict = "changes" if len(seen) == 2 or (mode == "changes" and len(seen) == 4) else "pass"
+        output = "补测试\nVERDICT: " + verdict if review else f"已实现{len(seen)}"
+        return RunResult("done", output, tokens=len(seen), session_id=None if mode == "fallback" else sid)
+
+    monkeypatch.setattr(hub, "call", record)
+    monkeypatch.setattr("agenthub.server.run_agent", agent)
+
+    async def run():
+        p = await finish(projects, await projects.start("t", "项目目标文本", tmp_path,
+                                                        [role(), role("b", review_of="a")]))
+        assert p["status"] == {"changes": "need_human", "failed": "failed"}.get(mode, "done")
+        a, b = p["roles"]
+        assert a["tokens"] == 4 and b["tokens"] == (2 if mode == "failed" else 6)
+        resumes = [kw for kw, ans in attempts if "resume_call_id" in kw]
+        assert [x["resume_call_id"] for x in resumes] == [ans["call_id"] for _, ans in attempts[:len(resumes)]]
+        assert "补测试" in resumes[0]["task"] and "重跑原来的验证" in resumes[0]["task"]
+        assert all("项目目标文本" not in x["task"] for x in resumes)
+        if mode != "failed":
+            assert len(resumes) == 2
+            assert all(x in resumes[1]["task"] for x in ("已实现3", a["output_path"], "逐条", "新问题", "VERDICT"))
+        if mode == "fallback":
+            assert len(attempts) == 6 and all("项目目标文本" in kw["task"] for kw, ans in attempts if "error" not in ans)
+            assert all(not sid for _, sid in seen)
+        else:
+            assert seen[2:] == ([("build", "build")] if mode == "failed" else [("build", "build"), ("review", "review")])
+        if mode in ("changes", "failed"):
+            start = len(attempts)
+            p = await finish(projects, await projects.retry(p["project_id"], "人工意见"))
+            assert p["status"] == "done" and len(attempts) == start + 2
+            assert all("resume_call_id" not in kw for kw, _ in attempts[start:])
+            assert p["roles"][0]["tokens"] == 4 + start + 1
     asyncio.run(run())

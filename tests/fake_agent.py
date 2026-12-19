@@ -68,5 +68,4 @@ if "[AgentHub 工单]" in task:
 if "FAIL" in task:
     print("boom", file=sys.stderr)
     sys.exit(3)
-print(json.dumps({"result": f"done by {agent_id}: {task.splitlines()[-1]}",
-                  "usage": {"input_tokens": 1200, "output_tokens": 300}}))
+reply(f"done by {agent_id}: {task.splitlines()[-1]}")
