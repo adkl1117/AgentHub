@@ -26,7 +26,8 @@ from .automation import HTTP_SOURCES, OUTCOMES, Automation
 from .autopilot import Autopilot
 from .config import REPO_ROOT, Settings, load_agents
 from .limits import Limits
-from . import runner
+from .projects import Projects
+from . import runner, scope
 from .runner import RunResult, antigravity_model, can_resume, run_agent, utf8_env
 from . import __version__
 from .instance import AlreadyRunning, acquire_lock, bind_socket, port_in_use
@@ -36,6 +37,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 NO_CACHE = {"Cache-Control": "no-store"}  # 页面更新后浏览器不要用旧缓存（嵌入的 iframe 不随 Ctrl+F5 刷新）
 
 INSTRUCTIONS = (
+    "合作项目见 agenthub-project skill。"
     "AgentHub：多 agent 传话与调用。先 hub_register 拿 agent_id；状态变化用 hub_status；"
     "传话用 hub_send/hub_inbox（只写结论，<=2000字）；派活用 hub_call 再 hub_result；"
     "子 agent 完成时 hub_done(summary<=500字)。发现需要处理的问题用 hub_event 报给自动化中台。"
@@ -132,6 +134,51 @@ def _under(child: str, parent: str) -> bool:
         return False
 
 
+def _protected_report(old, before, after=None, error="", wide=False):
+    """占位和最终报告都从上一轮结果构造，避免占位错误混入最终结果。"""
+    last = after or before
+    done = min(before.dirs_done, last.dirs_done)
+    errors = list(dict.fromkeys(old.get("errors", []) + before.errors + last.errors))
+    if error:
+        errors = [error] + [e for e in errors if e != error]
+    return {
+        "complete": bool(after and before.complete and after.complete and not error and old.get("complete", True)),
+        "dirs": f"{done}/{before.dirs_total}", "files": len(last.files),
+        "elapsed": round(old.get("elapsed", 0) + before.elapsed + (after.elapsed if after else 0), 4),
+        "wide_scope": wide or old.get("wide_scope", False), "errors": errors[:10],
+        "rounds": old.get("rounds", 0) + 1,
+        "examples": {k: list(v) for k, v in old.get("examples", {}).items()},
+        **{k: old.get(k, 0) for k in ("allowed", "shared", "outside")},
+    }
+
+
+def _classify(report, root, changes, paths, others):
+    for action, files in zip(("新增", "修改", "删除"), changes):
+        for rel in files:
+            path = _norm(str(root / rel))
+            if any(_under(path, p) for p in paths):
+                kind = "allowed"
+            elif any(_under(path, p) for p in others):
+                kind = "shared"
+            else:
+                kind = "outside"
+            report[kind] += 1
+            samples = report["examples"].setdefault(kind, [])
+            if len(samples) < 5:
+                samples.append(f"{action} {rel}")
+    return report
+
+
+def _protected_warning(c):
+    report = json.loads(c.get("scope_report") or "{}")
+    if not report or (report["complete"] and not report["outside"]):
+        return ""
+    warning = f"⚠ 受保护目录：范围外候选 {report['outside']} 个文件"
+    if not report["complete"]:
+        warning += "，检查不完整"
+    return warning
+
+
 def _git_state(cwd: str) -> tuple[str, set[str]] | None:
     """(仓库根目录, 当前有改动/未跟踪的文件集合)；不是 git 仓库或失败返回 None。"""
     try:
@@ -189,9 +236,11 @@ class Hub:
         # 子 agent 在 hub_ask(wait_sec>0) 里阻塞等上级答复：call_id -> Future（答复内容）
         self.ask_futures: dict[str, asyncio.Future] = {}
         self.ask_waiting: set[str] = set()   # 正有人阻塞等答复的 call_id
+        self.team_lock = threading.Lock()
         self.procs = runner.PROCS            # 正在跑的命令行子进程（键是子 agent id）
         self.running_cli: set[str] = set()   # 命令行子进程这一轮还没结束的 call_id
         self.recover_after_restart()
+        self.collab = Projects(self, REPO_ROOT / "config" / "teams.json")
         self._last_expire = 0.0
         self.expire_stale()
 
@@ -212,6 +261,10 @@ class Hub:
     def recover_after_restart(self) -> None:
         """启动时处理上次没跑完的调用：标成 interrupted，子 agent 记为 failed。"""
         for c in self.store.interrupt_running(INTERRUPT_MSG):
+            warning = _protected_warning(c)
+            if warning:
+                self._notify(c["caller_id"], f"{c['id']} {warning}")
+            self.store.close_team(c["callee_id"], "failed")
             self.store.set_status(c["callee_id"], "failed", note="服务重启中断", summary=INTERRUPT_MSG)
         self._expire_waiting()  # waiting_for_parent 的调用重启后保留（会话 id 在库里，仍可 resume）
 
@@ -235,7 +288,13 @@ class Hub:
     def _finish_call(self, call_id: str, status: str, summary: str, output: str,
                      tokens: int | None = None) -> None:
         """统一收尾：写库，再把完整输出落到文件。写文件失败不影响调用结果。"""
-        viol = json.loads((self.store.call(call_id) or {}).get("scope_violations") or "[]")
+        c = self.store.call(call_id) or {}
+        warning = _protected_warning(c)
+        if warning:
+            summary += "\n" + warning
+            if status == "cancelled":
+                self._notify(c["caller_id"], f"{call_id} {warning}")
+        viol = json.loads(c.get("scope_violations") or "[]")
         if viol and status != "cancelled":
             summary += f"\n⚠ 越界改动：{len(viol)} 个文件"
         enc = json.loads((self.store.call(call_id) or {}).get("encoding_issues") or "[]")
@@ -266,6 +325,10 @@ class Hub:
         """现在能不能派活给这个平台：已配置，且桥接平台的桥接在线。"""
         spec = self.specs.get(platform)
         return bool(spec) and (spec.get("mode") != "bridge" or self.bridge_online(platform))
+
+    def supports_team(self, platform: str) -> bool:
+        spec = self.specs[platform]
+        return bool(spec.get("team") and spec.get("mode") != "bridge" and spec.get("prompt_via", "stdin") == "stdin")
 
     def bridge_next(self, platform: str) -> dict | None:
         """桥接进程轮询：登记心跳并取走一个待办。"""
@@ -355,7 +418,7 @@ class Hub:
                             "parent": a["parent_id"], "note": a["note"]} for a in rows[:50]],
                 "platforms": {p: {**(sp.get("capabilities") or {}),
                                   **({"models": sp["models"]} if sp.get("models") else {}),
-                                  **{k: sp[k] for k in ("default_model", "default_effort") if sp.get(k)},
+                                  **{k: sp[k] for k in ("default_model", "default_effort", "default_effort_readonly") if sp.get(k)},
                                   **({"online": self.bridge_online(p)} if sp.get("mode") == "bridge" else {})}
                               for p, sp in self.specs.items()},
                 "callable_platforms": sorted(p for p in self.specs
@@ -434,7 +497,10 @@ class Hub:
         if check:
             prompt = f"只运行下面这条命令，并按格式回复：第一行 EXIT_CODE: <退出码>，后面是最后 20 行输出。\n命令：{check}"
             res = await asyncio.to_thread(run_agent, spec, prompt, cwd, False, timeout,
-                                          {"AGENTHUB_PREFLIGHT": "1"})
+                                          {"AGENTHUB_PREFLIGHT": "1"},
+                                          model=str(spec.get("default_model") or "").strip(),
+                                          effort=str(spec.get("default_effort_readonly") or
+                                                     spec.get("default_effort") or "").strip())
             m = re.search(r"EXIT_CODE:\s*(-?\d+)", res.output or "")
             code = int(m.group(1)) if m else None
             r = {"ok": res.status == "done" and code == 0, "output": (res.output or "")[-1000:]}
@@ -464,6 +530,47 @@ class Hub:
     def _notify(self, to_id: str, text: str) -> None:
         self.store.send("agenthub", to_id, text)   # 系统消息，发件人不是真实 agent
 
+    async def _protected_start(self, c, paths):
+        old = json.loads(c.get("scope_report") or "{}")
+        before = scope.Snapshot()
+        wide = False
+        stage = "配置"
+        try:
+            config = await asyncio.to_thread(scope.load, self.s.scope_file)
+            if config is None or not config.matches(c["cwd"]):
+                return None
+            wide = any(_under(_norm(str(config.root)), p) for p in paths)
+            stage = "开始检查"
+            before = await asyncio.to_thread(scope.snapshot, config)
+        except Exception as exc:
+            report = _protected_report(old, before, error=f"{stage}错误：{exc}", wide=wide)
+            self.store.update_call(c["id"], scope_report=json.dumps(report))
+            self._notify(c["caller_id"], f"{c['id']} ⚠ 受保护目录检查不完整，{stage}错误")
+            return None
+        pending = _protected_report(old, before, error="结束检查未完成", wide=wide)
+        self.store.update_call(c["id"], scope_report=json.dumps(pending))
+        return config, before, old, wide
+
+    async def _protected_end(self, c, paths, state):
+        config, before, old, wide = state
+        after = None
+        try:
+            after = await asyncio.to_thread(scope.snapshot, config)
+            rows = self.store.overlapping_writes(c["id"], c["started_at"], time.time())
+            others = [p for row in rows for p in json.loads(row["write_paths"])]
+            changes = await asyncio.to_thread(scope.diff, before, after)
+            incomplete = not (before.complete and after.complete)
+            report = await asyncio.to_thread(_classify, _protected_report(old, before, after, wide=wide),
+                                             config.root, changes, paths, others)
+        except Exception as exc:
+            incomplete = True
+            report = _protected_report(old, before, after, f"结束检查错误：{exc}", wide)
+        if self.store.call(c["id"])["status"] != "cancelled":
+            self.store.update_call(c["id"], scope_report=json.dumps(report))
+            if incomplete or report["outside"] > old.get("outside", 0):
+                warning = _protected_warning(self.store.call(c["id"]))
+                self._notify(c["caller_id"], f"{c['id']} {warning}")
+
     async def _scope_check(self, call_id: str, cwd: str, before: tuple | None) -> tuple[str, list[str]] | None:
         """结束时对比 git 状态：新出现的改动文件不在写入范围内就记为越界（不回滚）。"""
         c = self.store.call(call_id) or {}
@@ -477,11 +584,21 @@ class Hub:
         if now is None:
             return None
         root, after = now
-        bad = sorted(f for f in after - before[1]
-                     if not any(_under(_norm(os.path.join(root, f)), p) for p in paths))
+        others = [p for row in self.store.overlapping_writes(call_id, c["started_at"], c["ended_at"] or time.time())
+                  for p in json.loads(row["write_paths"])]
+        bad, shared = [], 0
+        for f in sorted(after - before[1]):
+            path = _norm(os.path.join(root, f))
+            if any(_under(path, p) for p in paths):
+                continue
+            if any(_under(path, p) for p in others):
+                shared += 1
+            else:
+                bad.append(f)
         old = json.loads(c.get("scope_violations") or "[]")
         new = [f for f in bad if f not in old]
-        self.store.update_call(call_id, scope_check="violations" if old or bad else "ok",
+        check = "violations" if old or bad else "ok"
+        self.store.update_call(call_id, scope_check=f"shared({shared})" if shared else check,
                                scope_violations=json.dumps(old + new, ensure_ascii=False))
         if new:
             self._notify(c["caller_id"], f"{call_id} 越界改动 {len(new)} 个文件（不在写入范围内）："
@@ -528,8 +645,52 @@ class Hub:
             return "出现连续的 ?? 且没有中文，疑似中文被转成问号（启发式）"
         return None
 
+    def _team_event(self, c: dict, roles: dict, tid: str, info: dict) -> None:
+        # 和取消串行，避免取消后迟到的 spawn 留下 working。
+        with self.team_lock:
+            if self.store.call(c["id"])["status"] not in ("running", "waiting_for_parent"):
+                return
+            parent = c["callee_id"]
+            member = next((a for a in self.store.team_members(parent) if a["thread_id"] == tid), None)
+            name = info.get("name") or (member or {}).get("team_name") or ""
+            role = roles.get(name, {})
+            resp = role.get("responsibility", "未命名子 agent")
+            if not member:
+                member = self.store.register(c["platform"], resp, role="sub", parent_id=parent)
+            self.store._x("""UPDATE agents SET thread_id=?, team_name=?, tokens=COALESCE(?, tokens)
+                             WHERE id=?""", (tid, name, info.get("tokens"), member["id"]))
+            self.store.set_status(member["id"], info.get("status", member["status"]), responsibility=resp,
+                                  summary=info.get("summary", member["summary"])[:200],
+                                  model=info.get("model") or role.get("model", ""),
+                                  effort=info.get("effort") or role.get("effort", ""))
+
+    def _team_result(self, c: dict) -> dict:
+        members = self.store.team_members(c["callee_id"])
+        rows = []
+        for role in json.loads(c["team"]):
+            member = next((a for a in members if a["team_name"] == role["name"]), None)
+            if member:
+                members.remove(member)
+            else:
+                rows.append(dict(name=role["name"], agent_id=None, status="not_spawned",
+                                 model=role.get("model"), effort=role.get("effort"), tokens=None, summary=""))
+                continue
+            rows.append(self._member_row(member))
+        rows.extend(self._member_row(a) for a in members)
+        result = {"team": rows}
+        if any(a["agent_id"] and a["tokens"] is None for a in rows):
+            result["tokens_partial"] = True
+        return result
+
+    @staticmethod
+    def _member_row(a: dict) -> dict:
+        return dict(name=a["team_name"], agent_id=a["id"], status=a["status"], model=a["model"],
+                    effort=a["effort"], tokens=a["tokens"], summary=a["summary"][:200])
+
     def _call_extras(self, c: dict) -> dict:
         r: dict[str, Any] = {}
+        if c.get("team"):
+            r.update(self._team_result(c))
         if c.get("model"):
             r["model"] = c["model"]
             r["model_source"] = c.get("model_source") or "default"
@@ -540,6 +701,8 @@ class Hub:
         enc = json.loads(c.get("encoding_issues") or "[]")
         if enc:
             r["encoding_issues"] = enc[:20]
+        if c.get("scope_report"):
+            r["scope_report"] = json.loads(c["scope_report"])
         viol = json.loads(c.get("scope_violations") or "[]")
         if viol:
             r["scope_violations"] = viol[:20]
@@ -551,7 +714,7 @@ class Hub:
                    cwd: str, write: bool = False, timeout_min: int | None = None,
                    grant_write: bool = False, model: str = "",
                    write_paths: list[str] | None = None, effort: str = "",
-                   requires: list[str] | None = None) -> dict:
+                   requires: list[str] | None = None, team: list[dict] | None = None) -> dict:
         """grant_write 只由自动化中台按规则传入（规则 mode=pr，且 cwd 是工单的 worktree）。
         其它 write=True 的调用：开了全局开关 AGENTHUB_ALLOW_WRITE 就直接写；否则先挂在控制台
         「待你决定」里，等用户对这一个请求选 允许写入 / 只读运行 / 拒绝。"""
@@ -560,6 +723,12 @@ class Hub:
             return {"error": f"未知 caller_id {caller_id}，先 hub_register"}
         if platform not in self.specs:
             return {"error": f"未知平台 {platform}，可选 {sorted(self.specs)}"}
+        if team is not None:
+            if not self.supports_team(platform):
+                return {"error": f"{platform} 不支持 team"}
+            error = runner.validate_team(team)
+            if error:
+                return {"error": error}
         caps = self.specs[platform].get("capabilities") or {}
         for need in requires or []:
             if caps.get(need) is False:   # 只拦明确为 false 的，没声明就放行
@@ -590,7 +759,7 @@ class Hub:
                                   parent_id=caller_id, status="waiting")
         call_id = self.store.start_call(caller_id, sub["id"], platform, sub["responsibility"])
         self.store.set_status(caller_id, "waiting", note=f"等待 {sub['id']}")
-        self.store.update_call(call_id, cwd=cwd)
+        self.store.update_call(call_id, cwd=cwd, team=json.dumps(team, ensure_ascii=False) if team else None)
         if write:
             self.store.update_call(call_id, write_paths=json.dumps(paths, ensure_ascii=False))
             if grant_id:
@@ -609,7 +778,9 @@ class Hub:
         if effort:
             effort_source = "requested" if not bridged and self.specs[platform].get("effort_args") else "ignored"
         elif not bridged:
-            effort = str(self.specs[platform].get("default_effort") or "").strip()
+            spec = self.specs[platform]
+            readonly = spec.get("default_effort_readonly") if not write else None
+            effort = str(readonly or spec.get("default_effort") or "").strip()
             if effort:
                 effort_source = "default"
         asked_model = bool(model)
@@ -628,6 +799,7 @@ class Hub:
                 "task": _clip(task, 2000), "cwd": cwd, "model": shown_model, "model_source": model_source,
                 "effort": effort, "effort_source": effort_source, "write_paths": paths,
                 "path_options": self._path_options(cwd),
+                "team": [{"name": m["name"], "responsibility": m["responsibility"]} for m in team or []],
                 "asked_at": time.time(), "expires_at": time.time() + self.WRITE_ASK_SEC,
                 "decision": "", "event": asyncio.Event()}
             self.store.set_status(sub["id"], "waiting", note="等待你授权写权限")
@@ -843,19 +1015,32 @@ class Hub:
                 if not r["decision"]]
 
     def _sub_prompt(self, sub_id: str, caller_id: str, platform: str, task: str,
-                    write_paths: list[str] | None = None) -> str:
+                    write_paths: list[str] | None = None, team: list[dict] | None = None, *, cwd: str) -> str:
         a = self.store.agent(sub_id)
+        note = f".agenthub/notes/{sub_id}.md"
+        if not write_paths:
+            instruction = "只读任务：不写任何文件，包括笔记；结论和依据写在最终回复里。"
+        elif any(_under(_norm(os.path.join(cwd, note)), p) for p in write_paths):
+            instruction = f"过程记录写到 {note}。"
+        else:
+            instruction = "不写笔记文件。"
         scope = (f"只允许修改：{'、'.join(write_paths)}，越界会被平台记录并报告给上级。\n"
                  + "在 PowerShell 里写文件用 -Encoding utf8（或 [IO.File]::WriteAllText 指定 UTF8），"
                    "不要用 > 重定向写中文。\n" if write_paths else "")
+        if team:
+            scope += ("你是组长，每个角色各派一个子 agent，能并行就并行，有先后依赖按顺序。"
+                      "不要替他们干，写文件时给每个角色分配不重叠的文件，等全部完成再汇总，最后调用 hub_done。\n")
+            for role in team:
+                scope += (f"agent_type={role['name']} task_name={role['name']}：{role['responsibility']}\n"
+                          f"{role.get('instructions', '')}\n")
         return (
             f"[AgentHub] 你是子 agent，agent_id={sub_id}，平台={platform}，上级={caller_id}。\n"
             f"职责：{a['responsibility'] if a else ''}\n"
-            "按 agenthub-protocol skill 工作：自己的过程记录写到 .agenthub/notes/<agent_id>.md；"
+            f"按 agenthub-protocol skill 工作。{instruction}"
             "一般的话用 hub_send(to_id='parent')；结束前调用 hub_done(agent_id, summary<=500字)。"
             "需要上级确认/审核时用 hub_ask(agent_id, question)，别用 hub_send 后空等；"
             "命令行下 hub_ask 后直接结束本轮，上级答复后会唤醒你继续。"
-            "最终回复只写结论和产出文件路径。\n" + scope + "\n任务：\n" + task
+            "最终回复写结论、依据和产出文件路径。\n" + scope + "\n任务：\n" + task
         )
 
     async def _run(self, call_id: str, sub_id: str, caller_id: str, platform: str, task: str,
@@ -873,12 +1058,20 @@ class Hub:
                 self.store.set_status(sub_id, "working", note="运行中")
                 paths = json.loads((self.store.call(call_id) or {}).get("write_paths") or "[]") if write else []
                 before = await asyncio.to_thread(_git_state, cwd) if paths else None
-                prompt = task if resume_session else self._sub_prompt(sub_id, caller_id, platform,
-                                                                      task, paths)
                 c0 = self.store.call(call_id) or {}
+                protected = await self._protected_start(c0, paths) if write else None
+                if self.store.call(call_id)["status"] == "cancelled":
+                    return
+                team = json.loads(c0.get("team") or "[]")
+                prompt = task if resume_session else self._sub_prompt(sub_id, caller_id, platform, task, paths, team, cwd=cwd)
                 kw = {k: v for k, v in (("resume_session_id", resume_session), ("model", c0.get("model_req")),
                                         ("effort", c0.get("effort"))) if v}
                 try:
+                    if team:
+                        roles = {role["name"]: role for role in team}
+                        kw.update(team=runner.write_roles(self.s.data_dir / "teams" / call_id, team),
+                                  known_threads=[a["thread_id"] for a in self.store.team_members(sub_id)],
+                                  on_event=lambda tid, info: self._team_event(c0, roles, tid, info))
                     res = await asyncio.to_thread(
                         run_agent, self.specs[platform], prompt, cwd, write, timeout_s,
                         {"AGENTHUB_AGENT_ID": sub_id, "AGENTHUB_PARENT_ID": caller_id}, **kw)
@@ -887,14 +1080,30 @@ class Hub:
             c = self.store.call(call_id) or {}
             if c.get("status") == "cancelled":
                 return   # 已被取消，收尾由 cancel 做过了，这里只清理
+            if protected:
+                await self._protected_end(c, paths, protected)
+                c = self.store.call(call_id) or {}
+                if c.get("status") == "cancelled":
+                    return
             changed = await self._scope_check(call_id, cwd, before)
             await self._encoding_check(call_id, changed, res.output)
+            if (self.store.call(call_id) or {}).get("status") == "cancelled":
+                return
             if res.model:
                 self.store.update_call(call_id, model=res.model, model_source="reported")
             if res.effort:
                 self.store.update_call(call_id, effort=res.effort, effort_source="reported")
             prev = c.get("tokens")   # 续跑时 token 累加，不覆盖
             tokens = res.tokens if prev is None else (prev + (res.tokens or 0))
+            if team:
+                self.store.close_team(sub_id, "done" if res.status == "done" else "failed")
+                # 同一会话的 rollout 是累计值，按线程重算，避免续跑重复记账。
+                leader = (self.store.agent(sub_id) or {}).get("tokens")
+                if res.tokens is not None:
+                    leader = leader + res.tokens if leader and res.tokens < leader else res.tokens
+                    self.store._x("UPDATE agents SET tokens=? WHERE id=?", (leader, sub_id))
+                usage = [leader] + [a["tokens"] for a in self.store.team_members(sub_id)]
+                tokens = sum(n for n in usage if n is not None) if any(n is not None for n in usage) else None
             output = res.output
             if resume_session and c.get("output"):   # 续跑：保留提问那轮的输出，完整过程都在
                 output = f"{c['output']}\n\n{RESUME_SEP}\n\n{res.output}"
@@ -936,12 +1145,13 @@ class Hub:
                           task: str, cwd: str, write: bool, timeout_s: float,
                           model: str = "") -> None:
         """不占并发名额（对方自己跑），只排队并等子 agent 的 hub_done。"""
+        self.store.update_call(call_id, write_flag=int(write))
         spec = self.specs[platform]
         paths = json.loads((self.store.call(call_id) or {}).get("write_paths") or "[]") if write else []
         before = await asyncio.to_thread(_git_state, cwd) if paths else None
-        prompt = self._sub_prompt(sub_id, caller_id, platform, task, paths) + (
+        prompt = self._sub_prompt(sub_id, caller_id, platform, task, paths, cwd=cwd) + (
             f"\n\n工作目录：{cwd}（用绝对路径读文件）。"
-            + ("可以修改工作目录里的文件。" if write else "只读：不要修改任何文件。")
+            + ("仅限上述写入范围。" if write else "只读：不要修改任何文件。")
             + "完成后务必先调用 agenthub 的 hub_done 交回结论，否则上级拿不到结果。")
         self.bridge_jobs.setdefault(platform, []).append({
             "call_id": call_id, "sub_agent_id": sub_id, "prompt": prompt, "cwd": cwd,
@@ -1089,7 +1299,14 @@ class Hub:
         who = "上级" if caller_id is not None else "控制台"
         why = f"已被取消：{_clip(reason, 200) or '无原因'}（{who}）"
         sub_id, platform = c["callee_id"], c["platform"]
-        self._finish_call(call_id, "cancelled", why, why, c["tokens"])   # 先改状态，_run 收尾时就不会覆盖
+        with self.team_lock:
+            tokens = c["tokens"]
+            if c.get("team"):
+                self.store.close_team(sub_id, "failed")
+                amounts = [a["tokens"] for a in self.store.team_members(sub_id) if a["tokens"] is not None]
+                if amounts:
+                    tokens = sum(amounts) + (self.store.agent(sub_id)["tokens"] or 0)
+            self._finish_call(call_id, "cancelled", why, why, tokens)
         req = self.write_requests.pop(call_id, None)
         if req:
             req["decision"] = "cancel"
@@ -1138,6 +1355,8 @@ class Hub:
             if c["write_decision"]:
                 r["write_decision"] = c["write_decision"]
             r.update(self._call_extras(c))
+            if "scope_report" in r:
+                r["scope_report"].pop("examples", None)
             if c["status"] == "waiting_for_parent":
                 r["question"] = _clip(c["question"] or "", 100)
             out.append(r)
@@ -1212,6 +1431,7 @@ class Hub:
             "project_state": self.auto.projects_state(),
             "ops": self.store.ops(20),
             "write_requests": self.write_pending(),
+            "collab": self.collab.snapshot(),
             "grants": self.store.grants(),
             "write_default": "allow" if self.allow_write else "ask",
             "autopilot": self.autopilot.get(),
@@ -1250,9 +1470,11 @@ def build_server(hub: Hub) -> MCPServer:
         return hub.list_agents(active_only)
 
     @mcp.tool(description="派一个子 agent 干活，立刻返回 call_id。platform 见 hub_agents。"
+                          "合作项目见 agenthub-project skill。"
                           "task 要自带完整上下文，cwd 为工作目录。之后用 hub_result 取结果。"
                           "model/effort（low|medium|high|xhigh）按平台配置生效：antigravity 用 flash_lite|flash|pro 或具体模型 id，"
-                          "命令行平台传给 CLI，不支持的会在结果 note 里说明；留空用 agents.json 的 default_model/default_effort（codex 默认 gpt-6.2-sol + high）。"
+                          "命令行平台传给 CLI，不支持的会在结果 note 里说明；留空用 agents.json 的 default_model/default_effort（codex 默认 gpt-6.3-astra，编程 medium，只读 high）。"
+                          "codex 可传 team，1~6 个角色，各含 name、responsibility，可选 instructions、model、effort，共享组长沙箱。"
                           "requires=['matlab','network'] 等：平台明确不支持就直接报错。"
                           "write=true 时，若用户没开全局写权限，会先等用户在控制台批准这一个请求"
                           "（可能被改成只读或拒绝），照常用 hub_result 等结果。"
@@ -1261,9 +1483,9 @@ def build_server(hub: Hub) -> MCPServer:
     async def hub_call(caller_id: str, platform: str, responsibility: str, task: str, cwd: str,
                        write: bool = False, timeout_min: int = 10, model: str = "",
                        write_paths: list[str] | None = None, effort: str = "",
-                       requires: list[str] | None = None) -> dict:
+                       requires: list[str] | None = None, team: list[dict] | None = None) -> dict:
         return await hub.call(caller_id, platform, responsibility, task, cwd, write, timeout_min,
-                              model=model, write_paths=write_paths, effort=effort, requires=requires)
+                              model=model, write_paths=write_paths, effort=effort, requires=requires, team=team)
 
     @mcp.tool(description="预检平台环境：check 留空跑平台配置的预检；check=一条命令则在该平台同样的只读沙箱里试跑它。"
                           "返回 ok/exit_code/output。派活前不确定能力（matlab、网络等）时用。")
@@ -1422,6 +1644,43 @@ def build_server(hub: Hub) -> MCPServer:
     def _reply(r: dict) -> Response:
         return JSONResponse(r, status_code=400 if "error" in r else 200)
 
+    @mcp.custom_route("/api/collab/templates", methods=["GET"], include_in_schema=False)
+    async def collab_templates(request: Request) -> Response:
+        try:
+            templates = hub.collab.templates(strict=True)
+        except ValueError as exc:
+            return _reply({"error": str(exc)})
+        platforms = sorted(p for p in hub.specs if hub.available(p))
+        return _reply(dict(templates=templates, platforms=platforms,
+                           team_platforms=[p for p in platforms if hub.supports_team(p)]))
+
+    @mcp.custom_route("/api/collab", methods=["POST"], include_in_schema=False)
+    async def collab_start(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(await hub.collab.start(body.get("title"), body.get("goal"), body.get("cwd"),
+                                             roles=body.get("roles"), template=body.get("template", ""), by="console"))
+
+    @mcp.custom_route("/api/collab/{id}/{action}", methods=["POST"], include_in_schema=False)
+    async def collab_action(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        pid, action = request.path_params["id"], request.path_params["action"]
+        role, reply = body.get("role", ""), body.get("reply", "")
+        if not isinstance(role, str) or not isinstance(reply, str):
+            return _reply({"error": "角色和答复必须为字符串"})
+        if action == "answer":
+            return _reply(await hub.collab.answer(pid, role, reply))
+        if action == "retry":
+            return _reply(await hub.collab.retry(pid, body.get("note", "")))
+        if action == "accept":
+            return _reply(await hub.collab.accept(pid, role))
+        if action == "cancel":
+            return _reply(hub.collab.cancel(pid))
+        return JSONResponse({"error": "未知操作"}, status_code=404)
+
     @mcp.custom_route("/api/tickets/{trace_id}/decision", methods=["POST"], include_in_schema=False)
     async def ticket_decision(request: Request) -> Response:
         body = await _json_body(request)
@@ -1509,6 +1768,30 @@ def build_server(hub: Hub) -> MCPServer:
         if isinstance(body, dict):
             hub.limits.update_claude(body)
         return JSONResponse({"ok": True})
+
+    async def project_brief(result: dict) -> dict:
+        if "error" in result:
+            return result
+        return await hub.collab.brief(result["project_id"])
+
+    @mcp.tool(description="发起合作项目，template 和 roles 二选一。见 agenthub-project skill。")
+    async def hub_project_start(caller_id: str, title: str, goal: str, cwd: str,
+                                template: str = "", roles: list[dict] | None = None) -> dict:
+        if not caller_id:
+            return {"error": "请先 hub_register"}
+        return await project_brief(await hub.collab.start(title, goal, cwd, roles, template, caller_id))
+
+    @mcp.tool(description="查看合作项目摘要，可等待项目进展。")
+    async def hub_project(project_id: str, wait_sec: int = 0) -> dict:
+        return await hub.collab.brief(project_id, wait_sec)
+
+    @mcp.tool(description="发起者重试合作项目，可附返工意见。")
+    async def hub_project_retry(caller_id: str, project_id: str, note: str = "") -> dict:
+        return await project_brief(await hub.collab.retry(project_id, note, caller_id))
+
+    @mcp.tool(description="发起者取消合作项目。")
+    async def hub_project_cancel(caller_id: str, project_id: str) -> dict:
+        return await project_brief(hub.collab.cancel(project_id, caller_id))
 
     return mcp
 

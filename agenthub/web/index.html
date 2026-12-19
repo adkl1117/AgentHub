@@ -168,6 +168,25 @@
   .btn2 { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 99px; border: 1px solid var(--line);
           background: var(--bg); color: var(--ink); cursor: pointer; }
 
+  .st-pending, .st-not_spawned { color: var(--muted); }
+  .st-blocked, #co-warning { color: var(--bad); }
+  .st-accepted { color: var(--ok); }
+  #collab { overflow-wrap: anywhere; }
+  #collab summary { cursor: pointer; font-weight: 600; }
+  #collab button:disabled { opacity: .55; cursor: wait; }
+  #collab textarea, #collab input, #collab select { width: 100%; min-width: 0; }
+  #co-form, .co-grid, .co-stage { margin-top: 10px; }
+  .co-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit,minmax(min(100%,240px),1fr)); }
+  .co-stage { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(245px,1fr); gap: 10px; overflow-x: auto; }
+  .co-stage > div { min-width: 0; }
+  .co-project { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+  #collab .card { border-color: var(--line); border-left-color: var(--pc,var(--line)); background: var(--bg); font-size: 13px; }
+  .co-stage .card, #collab .acts { margin-bottom: 8px; }
+  .co-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  .co-member { margin: 6px 0 0 12px; border-left: 2px solid var(--line); padding-left: 8px; }
+  .co-text { white-space: pre-wrap; max-height: 220px; overflow: auto; }
+  #collab a { color: var(--warn); }
+  @media(max-width: 760px) { .co-stage { display: block; } }
   /* 待你决定 */
   .decide-head { display: flex; align-items: center; gap: 10px; }
   .decide-head .sp { flex: 1; }
@@ -250,6 +269,27 @@
     <div id="cards" class="cards" style="margin-top:10px"></div>
     <div class="minis" id="minis"></div>
   </section>
+  <section class="wide" data-view="collab" id="collab">
+    <h2>合作项目</h2>
+    <div id="co-warning" role="status"></div>
+    <details id="co-start" hidden open>
+      <summary>发起合作项目</summary>
+      <form class="ev" id="co-form">
+        <div class="co-grid">
+          <label>模板<select id="co-template" disabled></select></label>
+          <label>标题<input name="title" required maxlength="200" translate="no"></label>
+          <label>工作目录（绝对路径）<input name="cwd" required translate="no"></label>
+        </div>
+        <label>目标<textarea name="goal" required translate="no"></textarea></label>
+        <div id="co-preview" class="co-grid"></div>
+        <details id="co-editor"><summary>编辑角色（JSON）</summary>
+          <textarea id="co-json" class="mono" rows="10" translate="no" spellcheck="false"></textarea>
+        </details>
+        <div><button disabled>发起项目</button> <span class="msg2" role="status"></span></div>
+      </form>
+    </details>
+    <div id="co-list"></div>
+  </section>
   <section class="wide" data-view="release">
     <h2>发布与推送 <span class="mono">（全部在本地；「推送到云端」要连点两次才执行）</span></h2>
     <div id="projs"></div><div class="opmsg" id="opmsg"></div>
@@ -305,6 +345,7 @@ const PNAME = { "claude": "Claude Code", "codex": "Codex", "codex-deepseek": "Co
 const PINIT = { "claude": "C", "codex": "X", "codex-deepseek": "D", "antigravity": "A", "agenthub": "H" };
 const SNAME = { working: "工作中", waiting: "等待中", idle: "空闲", done: "已完成", failed: "失败",
                 running: "运行中", cancelled: "已取消", waiting_for_parent: "等上级答复", interrupted: "重启中断", expired: "已过期", timeout: "超时", queued: "排队中", need_human: "待你决定", closed: "已关闭",
+                pending: "排队", blocked: "受阻", not_spawned: "没派出", accepted: "已接受", awaiting_console: "等你答复",
                 branch: "建分支", commit: "已提交", no_change: "无新改动", fail: "未通过", pass: "通过", changes: "要修改",
                 send_back: "退回", retry: "重派", dedup: "重复", skip: "跳过", merged: "已合并", reverted: "已撤销",
                 merge: "批准合并", fix: "退回修改", rereview: "换人重审", switch: "换人重试", code: "转为改代码",
@@ -333,7 +374,10 @@ function isAncestor(up, id, A) { let a = A[id], guard = 0; while (a && a.parent_
 const PVAR = p => p === "codex-deepseek" ? "deepseek" : p;
 const modelTag = (data, showMissing = false) => I18N.modelTag(data, esc, showMissing);
 function agentModelTag(agent, call) {
-  if (agent.role === "sub" || call) return modelTag(call, true);
+  if (call) return modelTag(call, true);
+  if (agent.role === "sub") {
+    return modelTag({ ...agent, model_source: "reported", effort_source: "reported" }, !agent.model && !agent.effort);
+  }
   return modelTag({ ...agent, model_source: "self_reported", effort_source: "self_reported" });
 }
 function renderChain(s, latestCall) {
@@ -473,6 +517,7 @@ function renderWrites(s) {
     <dl><dt>上级职责</dt><dd translate="no">${esc(w.caller_resp)}</dd>
         <dt>工作目录</dt><dd class="mono" translate="no">${esc(w.cwd)}</dd>
         <dt>写入范围</dt><dd class="mono" translate="no">${(w.write_paths || []).map(esc).join("<br>")}</dd>
+        ${w.team?.length ? `<dt>小队成员</dt><dd>${coTeam(w.team)}</dd>` : ""}
         <dt>任务</dt><dd><div class="task" translate="no">${esc(w.task)}</div></dd></dl>
     <div class="q"><span class="mono" translate="no">${esc(w.call_id)}</span> · ${hm(w.asked_at)} 提出 · <span class="left">${left(w.expires_at, s.now)}</span></div>
     <div class="acts" style="margin-top:6px">
@@ -617,7 +662,220 @@ async function showDiff() {
   el.insertAdjacentHTML("beforeend", `<pre class="diff">${html}</pre>`);
 }
 
+const co = id => document.getElementById("co-" + id);
+const coForm = co("form"), coSelect = co("template"), coJSON = co("json");
+let catalog, originalRoles, loadingCatalog = false;
+const rawText = value => `<span translate="no">${esc(value)}</span>`;
+function coSummary(summary) {
+  return summary ? `<details><summary>摘要</summary><div class="co-text" translate="no">${esc(summary)}</div></details>` : "";
+}
+function coTeam(members) {
+  return (members || []).map(m => `<div class="co-member">${rawText(m.name)} ${rawText(m.responsibility)}
+    ${m.status ? tag(m.status) : ""} ${modelTag(m)} ${rawText(m.agent_id)} ${coSummary(m.summary)}</div>`).join("");
+}
+function coRole(r, project, approvals) {
+  const deps = [...new Set([...(r.depends_on || []), r.review_of].filter(Boolean))];
+  const waiting = r.status === "waiting_for_parent";
+  const unavailable = !project && !catalog.platforms.includes(r.platform);
+  return `<div class="card c-${esc(r.platform)}" data-role="${esc(r.name)}">
+    <div class="co-row">${avatar(r)} <b>${rawText(r.name)}</b> ${rawText(pname(r.platform))}
+      ${unavailable ? '<span class="st-failed">平台不可用</span>' : ""}
+      ${!project && r.team?.length && !catalog.team_platforms.includes(r.platform) ? '<span class="st-failed">平台不支持小队</span>' : ""}
+      ${r.status ? tag(waiting && !project?.external ? "awaiting_console" : r.status) : ""}
+      ${r.verdict ? tag(r.verdict) : ""} ${modelTag(r)}</div>
+    <div translate="no">${esc(r.responsibility)}</div>
+    <div class="q"><span>${r.write ? "可写" : "只读"}</span> ${deps.length ? ` · <span>依赖</span> ${rawText(deps.join(", "))}` : ""}
+      ${project ? ` · <span>轮次</span> ${esc(r.attempts || 0)}` : ""}</div>
+    ${coTeam(r.team)} ${coSummary(r.summary)}
+    ${approvals?.has(r.call_id) ? '<a href="#decide-sec" data-approval>等你批准写入</a>' : ""}
+    ${waiting ? `<div class="ask" translate="no">${esc(r.question)}</div>${project?.external ? "由上级 agent 答复" :
+      '<textarea placeholder="输入答复"></textarea><div class="acts"><button data-op="answer">发送答复</button></div>'}` : ""}
+    ${project && r.status === "need_human" ? '<div class="acts"><button data-op="accept">接受现状</button></div>' : ""}
+  </div>`;
+}
+function editedRoles() {
+  const roles = JSON.parse(coJSON.value);
+  if (!Array.isArray(roles) || !roles.length || roles.some(r => !r || typeof r !== "object" || Array.isArray(r) ||
+      !Array.isArray(r.depends_on ?? []) || !Array.isArray(r.team ?? []) || r.team?.some(m => !m || typeof m !== "object")))
+    throw new Error();
+  return roles;
+}
+function previewRoles() {
+  try { co("preview").innerHTML = editedRoles().map(r => coRole(r)).join(""); }
+  catch { co("preview").innerHTML = '<span class="st-failed">请填写有效的角色 JSON 数组</span>'; }
+}
+function selectTemplate() {
+  const roles = catalog.templates[coSelect.value]?.roles || [];
+  originalRoles = coJSON.value = JSON.stringify(roles, null, 2);
+  co("editor").open = !coSelect.value;
+  previewRoles();
+}
+coSelect.onchange = selectTemplate;
+coJSON.oninput = previewRoles;
+async function coRequest(path, body) {
+  const res = await fetch("/api/collab" + path, body ? { method: "POST",
+    headers: { "Content-Type": "application/json", "X-AgentHub": "1" }, body: JSON.stringify(body) } : { cache: "no-store" });
+  if (res.status === 404) throw new Error("需要重启 AgentHub");
+  const data = await res.json();
+  if (!res.ok || data.error) throw new Error(data.error || "请求失败");
+  return data;
+}
+async function loadCatalog() {
+  loadingCatalog = true;
+  try {
+    catalog = await coRequest("/templates");
+    const keys = Object.keys(catalog.templates);
+    if (keys.includes("build_review")) keys.unshift(...keys.splice(keys.indexOf("build_review"), 1));
+    coSelect.innerHTML = keys.map(k => `<option translate="no" value="${esc(k)}">${esc(I18N.t(catalog.templates[k].title || k))}</option>`).join("") +
+      '<option value="">自定义角色</option>';
+    selectTemplate();
+    coSelect.disabled = coForm.querySelector("button").disabled = false;
+    co("warning").textContent = "";
+  } catch (e) { co("warning").textContent = e.message; }
+  finally { loadingCatalog = false; }
+}
+coForm.onsubmit = async e => {
+  e.preventDefault();
+  const msg = coForm.querySelector(".msg2"), button = coForm.querySelector("button");
+  const body = Object.fromEntries(new FormData(coForm));
+  body.cwd = body.cwd.trim();
+  if (!/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\/)/i.test(body.cwd)) {
+    msg.textContent = "请填写工作目录的绝对路径";
+    coForm.elements.cwd.focus();
+    return;
+  }
+  if (coSelect.value && coJSON.value === originalRoles) body.template = coSelect.value;
+  else {
+    try { body.roles = editedRoles(); }
+    catch { co("editor").open = true; msg.textContent = "请填写有效的角色 JSON 数组"; return; }
+  }
+  button.disabled = true;
+  msg.textContent = "";
+  try {
+    await coRequest("", body);
+    msg.innerHTML = '项目已发起。需要写文件时，请到<a href="#decide-sec" data-approval>待你决定</a>批准。';
+    await tick();
+  } catch (err) { msg.textContent = err.message; }
+  finally { button.disabled = false; }
+};
+
+// 每轮取出依赖已经满足的角色；异常数据也要能显示。
+function coColumns(project, approvals) {
+  let rest = project.roles, html = "";
+  while (rest.length) {
+    const names = new Set(rest.map(r => r.name));
+    let stage = rest.filter(r => !(r.depends_on || []).some(d => names.has(d)) && !names.has(r.review_of));
+    if (!stage.length) stage = rest;
+    html += `<div>${stage.map(r => coRole(r, project, approvals)).join("")}</div>`;
+    rest = rest.filter(r => !stage.includes(r));
+  }
+  return html;
+}
+function coProject(p, approvals) {
+  const actions = {
+    running: '<button data-op="cancel">取消</button>',
+    need_human: '<button data-op="rework">带意见返工</button><button data-op="retry">重跑审查</button>',
+    failed: '<button data-op="retry">重试</button>', interrupted: '<button data-op="retry">重试</button>'
+  };
+  return `<summary>${rawText(p.title)} ${tag(p.status)} <span class="q">${esc(t(p.updated_at))}</span></summary>
+    <div class="q"><span>发起者</span> ${p.external ? rawText(p.caller_id) : "<span>控制台</span>"} · ${rawText(p.cwd)}</div>
+    <div class="co-text" translate="no">${esc(p.goal)}</div>
+    <div class="co-stage">${coColumns(p, approvals)}</div>
+    ${p.status === "need_human" ? '<textarea placeholder="返工意见（必填）"></textarea>' : ""}
+    <div class="acts">${actions[p.status] || ""}</div><div class="err" role="status"></div>`;
+}
+function renderCollab(s) {
+  if (document.getElementById("collab").classList.contains("off")) return;
+  co("start").hidden = !s.collab;
+  if (!s.collab) {
+    co("warning").textContent = "需要重启 AgentHub";
+    co("list").hidden = true;
+    return;
+  }
+  co("list").hidden = false;
+  if (!catalog && !loadingCatalog) loadCatalog();
+  if (catalog) co("warning").textContent = "";
+  const list = co("list"), approvals = new Set((s.write_requests || []).map(w => w.call_id));
+  const old = new Map([...list.children].map(el => [el.dataset.id, el]));
+  let previous = null;
+  for (const p of s.collab.projects) {
+    let el = old.get(p.project_id);
+    old.delete(p.project_id);
+    if (!el) {
+      el = document.createElement("details");
+      el.className = "co-project card";
+      el.dataset.id = p.project_id;
+      el.open = !["done", "cancelled", "failed", "interrupted"].includes(p.status);
+      list.insertBefore(el, previous ? previous.nextSibling : list.firstChild);
+    }
+    previous = el;
+    const key = JSON.stringify([p, p.roles.map(r => approvals.has(r.call_id))]);
+    if (el.renderKey === key || el.busy || el.arm || el.querySelector("textarea:focus")) continue;
+    const drafts = new Map(), expanded = new Set();
+    const focused = document.activeElement;
+    const focusIndex = [...el.querySelectorAll("summary,button")].indexOf(focused);
+    const scroll = el.querySelector(".co-stage")?.scrollLeft || 0;
+    const fieldKey = field => field.closest("[data-role]")?.dataset.role || "";
+    el.querySelectorAll("textarea").forEach(f => drafts.set(fieldKey(f), f.value));
+    el.querySelectorAll("[data-role]").forEach(role => role.querySelectorAll("details").forEach((d,i) => {
+      if (d.open) expanded.add(role.dataset.role + ":" + i);
+    }));
+    el.innerHTML = coProject(p, approvals);
+    el.querySelector(".co-stage").scrollLeft = scroll;
+    el.renderKey = key;
+    el.querySelectorAll("textarea").forEach(f => f.value = drafts.get(fieldKey(f)) || "");
+    el.querySelectorAll("[data-role]").forEach(role => role.querySelectorAll("details").forEach((d,i) => {
+      d.open = expanded.has(role.dataset.role + ":" + i);
+    }));
+    const next = el.querySelectorAll("summary,button")[focusIndex];
+    if (next && next.tagName === focused.tagName && next.dataset.op === focused.dataset.op &&
+        fieldKey(next) === fieldKey(focused)) next.focus({ preventScroll: true });
+  }
+  old.forEach(el => el.remove());
+}
+document.getElementById("collab").addEventListener("click", async e => {
+  if (e.target.closest("[data-approval]") && window.parent !== window) {
+    e.preventDefault();
+    window.parent.location.hash = "decide";
+    return;
+  }
+  const b = e.target.closest("[data-op]");
+  if (!b) return;
+  const el = b.closest(".co-project"), role = b.closest("[data-role]"), err = el.querySelector(".err");
+  if (el.busy) return;
+  let op = b.dataset.op, body = {};
+  if (op === "cancel") {
+    if (!el.arm) {
+      b.textContent = "再点一次取消项目";
+      b.classList.add("st-failed");
+      el.arm = setTimeout(() => { el.arm = null; b.textContent = "取消"; b.classList.remove("st-failed"); }, 5000);
+      return;
+    }
+    clearTimeout(el.arm);
+    el.arm = null;
+    b.textContent = "取消";
+    b.classList.remove("st-failed");
+  }
+  if (role) body.role = role.dataset.role;
+  if (op === "answer" || op === "rework") {
+    const field = (role || el).querySelector(":scope > textarea");
+    if (!field.value.trim()) { err.textContent = field.placeholder; field.focus(); return; }
+    if (op === "answer") body.reply = field.value.trim();
+    else { op = "retry"; body.note = field.value.trim(); }
+  }
+  if (op === "retry") body.note ??= "";
+  err.textContent = "";
+  el.busy = b.disabled = true;
+  try {
+    await coRequest("/" + encodeURIComponent(el.dataset.id) + "/" + op, body);
+    el.busy = false;
+    await tick();
+  } catch (error) { err.textContent = error.message; }
+  finally { el.busy = b.disabled = false; }
+});
+
 function render(s) {
+  renderCollab(s);
   renderLimits(s);
   renderAutopilot(s);
   renderWrites(s);

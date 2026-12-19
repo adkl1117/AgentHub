@@ -66,7 +66,7 @@ Double-click `start.bat` in the code folder. It starts the server from the code 
 The skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) fixes the division of labour:
 
 - **Claude (lead, Opus recommended)** splits the task, writes task sheets, reviews and reports. It does not write code itself.
-- **Codex (sub-agent)** writes code and tests. Default model `gpt-6.2-sol` with reasoning effort `high`, set as `default_model` / `default_effort` in `config/agents.json`; values passed to `hub_call` win.
+- **Codex (sub-agent)** writes code and tests. Default model `gpt-6.3-astra`, with reasoning effort `medium` for coding and `high` for read-only work (planning, research, review), set as `default_model` / `default_effort` / `default_effort_readonly` in `config/agents.json`; values passed to `hub_call` win.
 - After Codex hands back, Claude reads the diff and runs the tests. A failed review goes back with comments, at most once per task; after that it is your call.
 - Research and writing can still go to `antigravity` or `codex-deepseek`.
 
@@ -78,9 +78,16 @@ Run `scripts\install.ps1` once more to copy the skill, then in Claude Code (Opus
 
 Note: if `D:\AgentHub\config\agents.json` exists, it **replaces** the code folder's `config/agents.json` completely. `hub.agents_file` in `hub_agents` shows which one is in effect.
 
+### Several agents with separate duties
+
+The skill [`skills/agenthub-project/SKILL.md`](skills/agenthub-project/SKILL.md) explains how to split duties. There are two ways:
+
+- **Collaboration project** (across tools): AgentHub runs the roles in dependency order, in parallel where possible, and passes each role's conclusion on. A reviewer's "changes" sends the work back once; after that it is your call. Start it on the console page "Projects" or with `hub_project_start`. Templates are in `config/teams.json`.
+- **Codex squad** (inside one Codex call): pass `team=[{name, responsibility, …}]` to `hub_call` and Codex spawns one internal sub-agent per role. They share the write access of the leading Codex agent, so no single role can be made read-only. Your own Codex config is not changed.
+
 ### The console
 
-Open <http://127.0.0.1:8765/>. The left sidebar switches between "Needs you", "Work streams", "Tickets", "Agents & messages" and "Release & push"; demo projects with a `play` entry also appear there. The interface is available in English and Chinese.
+Open <http://127.0.0.1:8765/>. The left sidebar switches between "Needs you", "Projects", "Work streams", "Tickets", "Agents & messages" and "Release & push"; demo projects with a `play` entry also appear there. The interface is available in English and Chinese.
 
 - **Command structure**: nested circles; an outer circle calls the inner ones.
 - **Conversation**: shown like a chat. ▼ is an order from above, ▲ a report from below; filter by team. Message bodies are gone after reading, so only roles and result summaries remain.
@@ -102,6 +109,7 @@ AgentHub never reads any tool's login tokens and never calls private APIs.
 | `hub_call` | Start a sub-agent (`claude` / `codex` / `codex-deepseek` / `antigravity`); returns a `call_id` at once |
 | `hub_result` | Get the result, optionally waiting up to `wait_sec` seconds |
 | `hub_continue` / `hub_cancel` / `hub_calls` | Continue a finished call in the same session, cancel a call, list calls |
+| `hub_project_start` / `hub_project` / `hub_project_retry` / `hub_project_cancel` | Start a collaboration project, follow it, retry unfinished roles, cancel it |
 | `hub_done` | A sub-agent reports what it finished (at most 500 characters); automation tickets also pass `outcome`; optional `tokens` self-report for bridge platforms |
 | `hub_costs` | Cost of finished calls over `days` days (default 7) by platform and model; also in the console and at `GET /api/costs?days=7` |
 | `hub_preflight` | Run a platform's preflight check |
@@ -119,7 +127,8 @@ From the top of the console you can submit feedback, a bug or a code change requ
 - **Sub-agents are read-only by default; write access is approved one by one**: when a lead calls with `write=true`, the request appears under "Needs you" with caller, callee, role, task and folder, and you choose "Allow write", "Run read-only" or "Deny". Undecided requests are cancelled after 30 minutes. `AGENTHUB_ALLOW_WRITE=1` makes write the global default. Automation tickets get write access from `rules.json`.
   - **Grants**: choose "Allow & grant" on a request (1/4/8/24 hours, for the folder or up to two levels above it) or create one under "Manual grant"; writes by that platform in that folder are then allowed without asking (`write_decision` is `grant:<id>`). Grants can be revoked and expire on their own. Only the console can create grants; agents have no tool for it.
   - **Autopilot**: at the top of "Needs you" you can turn on autopilot for 1–24 hours (the API allows up to 72) and pick which requests it approves: write requests (allowed once, no lasting grant), merge approvals (tickets that passed checks and review are merged into the local main branch; if the post-merge check fails the merge is reverted automatically), and one automatic retry of a failed ticket (only when it ran out of retries or budget, hit an internal error, or the agent changed nothing; another platform is used if available). Requests already waiting are handled too. Release, push, closing, sending back, converting to a code change, anything an agent explicitly asks you to judge, and failed merges always stay with you. Manual approval returns when the time is up or when you press "End autopilot". State lives in `data/autopilot.json` and survives a restart while still valid. Every automatic decision is logged; calls show `write_decision` `autopilot`, ticket steps show "Autopilot", and the sidebar shows "Autopilot on · time left".
-  - **Write scope**: `write_paths` in `hub_call` lists the files/folders that may change (default: the whole `cwd`). Running calls may not overlap. When a call ends in a git repo, `git status` is compared and changes outside the scope are recorded as `scope_violations`, flagged in the summary and reported to the parent; nothing is rolled back. Outside git the check is skipped.
+  - **Write scope**: `write_paths` in `hub_call` lists the files/folders that may change (default: the whole `cwd`). The write scopes of calls running at the same time must not overlap. When a call ends in a git repo, `git status` is compared and changes outside the scope are recorded as `scope_violations`, flagged in the summary and reported to the parent; nothing is rolled back. Outside git this check is skipped.
+  - **Protected folders** (optional, off by default): a separate check that also works outside git. List the folders to watch in `AGENTHUB_HOME\config\scope.json` (example: [`config/scope.example.json`](config/scope.example.json)). When a command-line write call's `cwd` equals `root`, AgentHub records file sizes and modification times in those folders before and after the run and returns a `scope_report`: changes inside `write_paths`, changes that may belong to a parallel call, and changes outside the scope. It only reports: nothing is blocked or rolled back. It does not see folders that are not listed or edits that leave size and modification time unchanged, and it cannot tell who made a change. If a folder cannot be read completely the report says `complete: false`. Delete the file to turn the check off.
 - **No runaway calls**: at most 2 levels of calls and 2 sub-agents at once; each call times out after 10 minutes by default, killing the whole process tree.
 - **Settings**: these limits live in `Settings` in `agenthub/config.py`. `AGENTHUB_HOME` is the data folder (default `D:\AgentHub`), `AGENTHUB_PORT` the port (default 8765).
 
@@ -199,7 +208,7 @@ Die Konfigurationsdateien der Werkzeuge selbst werden **nicht** verändert.
 Der Skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) legt die Arbeitsteilung fest:
 
 - **Claude (Leitung, Opus empfohlen)** zerlegt die Aufgabe, schreibt Aufgabenblätter, prüft und berichtet, schreibt aber selbst keinen Code.
-- **Codex (Sub-Agent)** schreibt Code und Tests. Standardmodell `gpt-6.2-sol` mit Denkstufe `high`, festgelegt als `default_model` / `default_effort` in `config/agents.json`; Werte aus `hub_call` haben Vorrang.
+- **Codex (Sub-Agent)** schreibt Code und Tests. Standardmodell `gpt-6.3-astra`, Denkstufe `medium` beim Programmieren und `high` bei reinen Leseaufgaben (Planung, Recherche, Review), festgelegt als `default_model` / `default_effort` / `default_effort_readonly` in `config/agents.json`; Werte aus `hub_call` haben Vorrang.
 - Nach der Rückgabe liest Claude den Diff und führt die Tests aus. Bei Mängeln geht die Aufgabe mit Anmerkungen zurück, höchstens einmal; danach entscheidest du.
 - Recherche und Texte können weiterhin an `antigravity` oder `codex-deepseek` gehen.
 
@@ -211,9 +220,16 @@ Der Skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) legt 
 
 Hinweis: Existiert `D:\AgentHub\config\agents.json`, **ersetzt** sie `config/agents.json` im Code-Ordner vollständig. `hub.agents_file` in `hub_agents` zeigt, welche gilt.
 
+### Mehrere Agenten mit eigenen Aufgaben
+
+Der Skill [`skills/agenthub-project/SKILL.md`](skills/agenthub-project/SKILL.md) erklärt, wie man Aufgaben aufteilt. Es gibt zwei Wege:
+
+- **Gemeinschaftsprojekt** (werkzeugübergreifend): AgentHub startet die Rollen nach ihren Abhängigkeiten, wo möglich parallel, und reicht die Ergebnisse weiter. Verlangt der Prüfer Änderungen, geht die Arbeit einmal zurück; danach entscheiden Sie. Start auf der Konsolenseite „Projects“ oder mit `hub_project_start`. Vorlagen stehen in `config/teams.json`.
+- **Codex-Team** (innerhalb eines Codex-Aufrufs): `team=[{name, responsibility, …}]` an `hub_call` übergeben, und Codex startet je Rolle einen internen Sub-Agenten. Alle teilen sich die Schreibrechte des leitenden Codex-Agenten; eine einzelne Rolle lässt sich nicht auf Nur-Lesen setzen. Ihre eigene Codex-Konfiguration bleibt unverändert.
+
 ### Die Konsole
 
-<http://127.0.0.1:8765/> öffnen. Die linke Seitenleiste wechselt zwischen „Needs you“, „Work streams“, „Tickets“, „Agents & messages“ und „Release & push“; Demo-Projekte mit `play`-Eintrag erscheinen dort ebenfalls. Die Oberfläche gibt es auf Englisch und Chinesisch; Schaltflächen werden hier mit ihren englischen Namen genannt.
+<http://127.0.0.1:8765/> öffnen. Die linke Seitenleiste wechselt zwischen „Needs you“, „Projects“, „Work streams“, „Tickets“, „Agents & messages“ und „Release & push“; Demo-Projekte mit `play`-Eintrag erscheinen dort ebenfalls. Die Oberfläche gibt es auf Englisch und Chinesisch; Schaltflächen werden hier mit ihren englischen Namen genannt.
 
 - **Befehlsstruktur**: verschachtelte Kreise; ein äußerer Kreis ruft die inneren auf.
 - **Gespräche**: wie ein Chat. ▼ ist eine Anweisung von oben, ▲ ein Bericht nach oben; nach Team filterbar. Nachrichtentexte sind nach dem Lesen gelöscht, sichtbar bleiben Rollen und Ergebniszusammenfassungen.
@@ -235,6 +251,7 @@ AgentHub liest niemals Anmelde-Tokens der Werkzeuge und ruft keine nicht-öffent
 | `hub_call` | Einen Sub-Agenten starten (`claude` / `codex` / `codex-deepseek` / `antigravity`); liefert sofort eine `call_id` |
 | `hub_result` | Ergebnis abrufen, optional bis zu `wait_sec` Sekunden warten |
 | `hub_continue` / `hub_cancel` / `hub_calls` | Einen beendeten Aufruf in derselben Sitzung fortsetzen, einen Aufruf abbrechen, Aufrufe auflisten |
+| `hub_project_start` / `hub_project` / `hub_project_retry` / `hub_project_cancel` | Gemeinschaftsprojekt starten, verfolgen, offene Rollen wiederholen, abbrechen |
 | `hub_done` | Ein Sub-Agent meldet, was er erledigt hat (höchstens 500 Zeichen); Automatisierungs-Tickets geben zusätzlich `outcome` an; optional selbst gemeldete `tokens` für Bridge-Plattformen |
 | `hub_costs` | Kosten beendeter Aufrufe der letzten `days` Tage (Standard 7) nach Plattform und Modell; auch in der Konsole und unter `GET /api/costs?days=7` |
 | `hub_preflight` | Die Vorabprüfung einer Plattform ausführen |
@@ -252,7 +269,8 @@ Oben in der Konsole lassen sich Feedback, Fehler oder Änderungswünsche einreic
 - **Sub-Agenten sind standardmäßig schreibgeschützt; Schreibrechte werden einzeln freigegeben**: Ruft ein Leit-Agent mit `write=true` auf, erscheint die Anfrage unter „Needs you“ mit Aufrufer, Aufgerufenem, Rolle, Aufgabe und Ordner, und du wählst „Allow write“, „Run read-only“ oder „Deny“. Unentschiedene Anfragen verfallen nach 30 Minuten. `AGENTHUB_ALLOW_WRITE=1` macht Schreiben zum globalen Standard. Automatisierungs-Tickets erhalten Schreibrechte laut `rules.json`.
   - **Freigaben**: Auf einer Anfrage „Allow & grant“ wählen (1/4/8/24 Stunden, für den Ordner oder bis zu zwei Ebenen darüber) oder unter „Manual grant“ anlegen; Schreibzugriffe dieser Plattform in diesem Ordner laufen dann ohne Rückfrage (`write_decision` ist `grant:<id>`). Freigaben lassen sich widerrufen und laufen von selbst ab. Nur die Konsole kann Freigaben anlegen; Agenten haben dafür kein Werkzeug.
   - **Autopilot**: Oben unter „Needs you“ lässt sich der Autopilot für 1–24 Stunden einschalten (über die API bis 72) und festlegen, was er freigibt: Schreibanfragen (einmalig erlaubt, keine dauerhafte Freigabe), Merge-Freigaben (Tickets mit bestandener Prüfung und Begutachtung werden in den lokalen Hauptzweig gemergt; scheitert die Prüfung danach, wird der Merge automatisch rückgängig gemacht) und ein automatischer Wiederholungsversuch für fehlgeschlagene Tickets (nur bei ausgeschöpften Versuchen oder Budget, internem Fehler oder wenn der Agent nichts geändert hat; wenn möglich mit einer anderen Plattform). Bereits wartende Anfragen werden mitbehandelt. Release, Push, Abschließen, Zurückschicken, Umwandeln in eine Code-Änderung, alles, was ein Agent ausdrücklich dir vorlegt, und fehlgeschlagene Merges bleiben immer bei dir. Nach Ablauf oder mit „End autopilot“ gilt wieder die manuelle Freigabe. Der Zustand liegt in `data/autopilot.json` und überdauert einen Neustart, solange er gültig ist. Jede automatische Entscheidung wird protokolliert; Aufrufe zeigen `write_decision` `autopilot`, Ticket-Schritte „Autopilot“, die Seitenleiste „Autopilot on“ mit Restzeit.
-  - **Schreibbereich**: `write_paths` in `hub_call` nennt die änderbaren Dateien/Ordner (Standard: das ganze `cwd`). Laufende Aufrufe dürfen sich nicht überschneiden. Endet ein Aufruf in einem Git-Repo, wird `git status` verglichen; Änderungen außerhalb des Bereichs werden als `scope_violations` erfasst, in der Zusammenfassung markiert und dem Auftraggeber gemeldet, aber nicht zurückgerollt. Außerhalb von Git entfällt die Prüfung.
+  - **Schreibbereich**: `write_paths` in `hub_call` nennt die änderbaren Dateien/Ordner (Standard: das ganze `cwd`). Die Schreibbereiche gleichzeitig laufender Aufrufe dürfen sich nicht überschneiden. Endet ein Aufruf in einem Git-Repo, wird `git status` verglichen; Änderungen außerhalb des Bereichs werden als `scope_violations` erfasst, in der Zusammenfassung markiert und dem Auftraggeber gemeldet, aber nicht zurückgerollt. Außerhalb von Git entfällt diese Prüfung.
+  - **Geschützte Ordner** (optional, standardmäßig aus): eine eigene Prüfung, die auch außerhalb von Git funktioniert. Die zu überwachenden Ordner stehen in `AGENTHUB_HOME\config\scope.json` (Beispiel: [`config/scope.example.json`](config/scope.example.json)). Entspricht das `cwd` eines schreibenden Kommandozeilen-Aufrufs genau `root`, hält AgentHub vor und nach dem Lauf Größe und Änderungszeit der Dateien in diesen Ordnern fest und liefert einen `scope_report`: Änderungen innerhalb von `write_paths`, Änderungen, die zu einem parallelen Aufruf gehören können, und Änderungen außerhalb des Bereichs. Es wird nur gemeldet, nichts blockiert oder zurückgerollt. Ordner, die nicht in der Liste stehen, werden nicht geprüft. Bleiben Dateigröße und Änderungszeit unverändert, werden inhaltliche Änderungen nicht erkannt. Wer etwas geändert hat, lässt sich nicht feststellen. Lässt sich ein Ordner nicht vollständig lesen, steht im Bericht `complete: false`. Zum Abschalten die Datei löschen.
 - **Keine ausufernden Aufrufe**: höchstens 2 Aufrufebenen und 2 gleichzeitige Sub-Agenten; jeder Aufruf hat standardmäßig 10 Minuten Zeitlimit und beendet danach den ganzen Prozessbaum.
 - **Einstellungen**: Diese Grenzen stehen in `Settings` in `agenthub/config.py`. `AGENTHUB_HOME` ist der Datenordner (Standard `D:\AgentHub`), `AGENTHUB_PORT` der Port (Standard 8765).
 
@@ -336,7 +354,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) 把分工固定下来：
 
 - **Claude（主 agent，建议 Opus）**：拆任务、写任务单、审核、汇报，不自己写代码。
-- **Codex（子 agent）**：写代码和测试。默认模型 `gpt-6.2-sol`、推理强度 `high`，写在 `config/agents.json` 的 `default_model` / `default_effort`，`hub_call` 不传 model/effort 时就用它们（传了就以传的为准）。
+- **Codex（子 agent）**：写代码和测试。默认模型 `gpt-6.3-astra`，编程用推理强度 `medium`，只读的思考类工作（规划、调研、审查）用 `high`，写在 `config/agents.json` 的 `default_model` / `default_effort` / `default_effort_readonly`，`hub_call` 不传 model/effort 时就用它们（传了就以传的为准）。
 - Codex 交回后 Claude 读 diff、自己跑测试，不通过就带意见返工，同一任务最多返工 1 次，再不过就交给你决定。
 - 查资料、写文档这类文本活仍可派 `antigravity` 或 `codex-deepseek`。
 
@@ -348,9 +366,16 @@ skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) 把分工
 
 注意：如果 `D:\AgentHub\config\agents.json` 存在，它会**整份**覆盖代码目录里的 `config/agents.json`。改了代码目录的配置后，要么删掉那份覆盖，要么同步过去。`hub_agents` 返回的 `hub.agents_file` 显示实际生效的是哪一份。
 
+### 多个 agent 各担一职
+
+怎么划分职责写在 skill [`skills/agenthub-project/SKILL.md`](skills/agenthub-project/SKILL.md) 里。有两种方式：
+
+- **合作项目**（跨平台）：AgentHub 按依赖顺序推进各个角色，能并行就并行，并把上游结论交给下游。审查要求修改时自动返工一次，之后由你决定。在控制台「合作项目」页发起，或用 `hub_project_start`。模板在 `config/teams.json`。
+- **Codex 小队**（在一次 Codex 调用内部）：给 `hub_call` 传 `team=[{name, responsibility, …}]`，Codex 会为每个角色派一个内部子 agent。它们共用 Codex 组长的写权限，不能单独把某个角色设成只读。不会改动你自己的 Codex 配置。
+
 ### 控制台
 
-打开 <http://127.0.0.1:8765/>：左边栏切换「待你决定」「工作串」「工单与提交」「agent 与沟通」「发布与推送」，配置了 `play` 的演示项目也会出现在左边栏里，点开就能玩。界面有中文和英文两种。
+打开 <http://127.0.0.1:8765/>：左边栏切换「待你决定」「合作项目」「工作串」「工单与提交」「agent 与沟通」「发布与推送」，配置了 `play` 的演示项目也会出现在左边栏里，点开就能玩。界面有中文和英文两种。
 
 - **指挥关系**：用嵌套的圈表示，外圈包含内圈，就是外圈在调用内圈。
 - **沟通**：按聊天的样子显示。▼ 表示上级下达，▲ 表示下级汇报，可以按团队筛选。消息正文读后就删了，这里只显示职责和结果摘要。
@@ -376,6 +401,7 @@ skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) 把分工
 | `hub_call` | 派一个子 agent（`claude` / `codex` / `codex-deepseek` / `antigravity`），立刻返回 `call_id` |
 | `hub_result` | 查结果，可以等最多 `wait_sec` 秒 |
 | `hub_continue` / `hub_cancel` / `hub_calls` | 在同一会话里续跑已结束的调用、取消调用、列出调用 |
+| `hub_project_start` / `hub_project` / `hub_project_retry` / `hub_project_cancel` | 发起合作项目、查看进度、重试没完成的角色、取消 |
 | `hub_done` | 子 agent 交差，写"完成了什么"（不超过 500 字）；自动化工单还要传 `outcome`；可选 `tokens`（整数）自报用量，只对拿不到用量的桥接平台（antigravity）生效，成本统计里单独标为自报 |
 | `hub_costs` | 近 `days` 天（默认 7）终态调用的成本：按平台、平台+模型汇总调用数、成败、tokens 总和/平均、平均/总耗时，拿不到 tokens 的调用单独计数；控制台有同样的"成本对比"表，接口 `GET /api/costs?days=7` |
 | `hub_preflight` | 运行某个平台的预检命令 |
@@ -394,6 +420,7 @@ skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) 把分工
   - **按授权自动放行**：在请求卡片上选「允许并授权」（1/4/8/24 小时，目录可选请求目录或它的上两级），或在控制台「手动授权」，之后该平台在该目录下的写入不再询问（`write_decision` 为 `grant:<id>`）；可随时撤销、到期自动失效。只有控制台能创建授权，agent 没有这样的工具。
   - **远程托管模式**：控制台「待你决定」顶部可以开启托管（1–24 小时，接口最多 72 小时），勾选哪些请求自动通过：写权限请求（自动「允许写入」，只放行那一次，不建长期授权）、批准合并（检查和审查都通过的工单自动合进本地主分支，合并后复检没过就自动撤销合并）、失败工单自动重试一次（只限重派次数/预算用完、内部错误、agent 没改出东西这几种，有别的平台就换人，没有就原平台再试）。开启时已经挂着的请求也一并处理。发布、推送、结案、退回修改、转为改代码、agent 明确要你判断的事、合并失败始终留给你。到期自动恢复人工审批，也可随时「结束托管」；状态存在 `data/autopilot.json`，服务重启后仍在有效期内就继续生效。每次自动处理都记在托管记录里，调用的 `write_decision` 为 `autopilot`，工单步骤里标成「托管自动」；侧边栏会显示「托管中 · 剩余时间」。
   - **写入范围**：`hub_call` 的 `write_paths` 写明可改的文件/目录（缺省整个 `cwd`）。进行中调用的范围不能重叠，重叠会被拒绝；结束时若 `cwd` 是 git 仓库，会对比 `git status`，范围外的新改动记为 `scope_violations`、在摘要里标注并通知上级，不会自动回滚；非 git 目录跳过检测（`scope_check` 为 skipped）。
+  - **受保护目录**（可选，默认关闭）：另一项独立的检查，非 git 目录也能用。在 `AGENTHUB_HOME\config\scope.json` 里列出要看住的目录，示例见 [`config/scope.example.json`](config/scope.example.json)。命令行写任务的 `cwd` 和 `root` 完全一致时，AgentHub 在任务前后各记一次这些目录里文件的大小和修改时间，在 `scope_report` 里分三类报告：`write_paths` 以内的改动、可能属于同期其他任务的改动、范围以外的改动。它只提示，不拦截也不还原。清单外的目录它不查，大小和修改时间都没变的内容改动它发现不了，也看不出是谁改的。有目录没读完时会写 `complete: false`。删掉这个文件就关闭。
 - **防止互相调用失控**：调用最多 2 层，同时最多运行 2 个子 agent，每次调用默认 10 分钟超时，超时会结束整个进程树。
 - **常用设置项**：上面这些限制在 `agenthub/config.py` 的 `Settings` 里修改。另外 `AGENTHUB_HOME` 是数据目录，默认 `D:\AgentHub`；`AGENTHUB_PORT` 是端口，默认 8765。
 

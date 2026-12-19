@@ -38,7 +38,7 @@ description: 任务开头有「[AgentHub 工单]」时使用：你是 AgentHub �
 | code / fix | `OUTCOME: ok` | 改完了，summary 写改了什么 |
 | review | `VERDICT: pass` 或 `VERDICT: changes` | outcome 传 `pass` 或 `changes`；summary 写问题清单 |
 
-summary 不超过 500 字，只写结论，细节写进自己的笔记 `.agenthub/notes/<agent_id>.md`（这个目录不会被提交）。
+summary 不超过 500 字，只写结论。下一阶段只能看到 summary，它必须知道的信息（改哪些文件、必须修的问题）要写在里面。其余细节：`triage`、`review` 写在最终回复里，不写文件；`code`、`fix` 按任务开头的提示写进 `.agenthub/notes/<agent_id>.md`（不会被提交）。
 
 ## 4. 审查要点
 

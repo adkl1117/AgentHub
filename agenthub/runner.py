@@ -12,6 +12,9 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue, Empty
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
@@ -55,8 +58,53 @@ def _expand(base: list[str], name: str, args: list[str]) -> tuple[list[str], boo
     return base, False
 
 
+def validate_team(team: list[dict]) -> str:
+    if not isinstance(team, list) or not 1 <= len(team) <= 6:
+        return "team 需要 1~6 个角色"
+    names = set()
+    for role in team:
+        if not isinstance(role, dict) or role.keys() - {"name", "responsibility", "instructions", "model", "effort"}:
+            return "team 角色格式错误或含未知字段"
+        if not all(isinstance(v, str) for v in role.values()):
+            return "team 角色字段必须是字符串"
+        name = role.get("name", "")
+        if not re.fullmatch("[a-z][a-z0-9_]{0,31}", name) or name in {"default", "worker", "explorer"}:
+            return "team 角色 name 不合法或是保留名"
+        if name in names:
+            return "team 角色 name 重复"
+        names.add(name)
+        resp = role.get("responsibility", "")
+        if not resp.strip() or len(resp) > 200 or len(role.get("instructions", "")) > 4000:
+            return "team 需要 responsibility（1~200 字），instructions 最多 4000 字"
+        for key in ("model", "effort"):
+            if key in role and not re.fullmatch("[A-Za-z0-9._-]{1,80}", role[key]):
+                return f"team 的 {key} 不合法"
+    return ""
+
+
+def write_roles(folder: Path, team: list[dict]) -> list[dict]:
+    folder.mkdir(parents=True, exist_ok=True)
+    files = []
+    for role in team:
+        name, resp = role["name"], role["responsibility"]
+        path = folder.resolve() / f"{name}.toml"
+        instructions = "\n".join([resp, role.get("instructions", ""),
+                                  "只做自己的职责，不再派子 agent，不要调用 hub_*，最终回复只写结论和文件路径。"])
+        values = dict(name=name, description=resp, developer_instructions=instructions)
+        if "model" in role:
+            values["model"] = role["model"]
+        if "effort" in role:
+            values["model_reasoning_effort"] = role["effort"]
+        # JSON 双引号转义兼容 TOML，另需处理 DEL。
+        content = "".join(f"{k} = {json.dumps(v, ensure_ascii=False)}\n" for k, v in values.items())
+        path.write_text(content.replace("\x7f", "\\u007f"), encoding="utf-8")
+        files.append({"name": name, "file": path.as_posix()})
+    return files
+
+
 def build_command(spec: dict, prompt: str, write: bool, outfile: str,
-                  resume_session_id: str | None = None, model: str = "", effort: str = "") -> tuple[list[str], str | None]:
+                  resume_session_id: str | None = None, model: str = "", effort: str = "",
+                  team: list[dict] | None = None) -> tuple[list[str], str | None]:
     base = list(spec["cmd"])
     if resume_session_id and can_resume(spec):
         # resume_cmd 是完整命令模板（子命令位置不同时用）；resume 是接在 cmd 后面的参数
@@ -67,6 +115,11 @@ def build_command(spec: dict, prompt: str, write: bool, outfile: str,
     # 就插在那里，否则接在 cmd 后面（resume 时同样生效）
     margs = [a.replace("{model}", model) for a in spec.get("model_args", [])] if model else []
     eargs = [a.replace("{effort}", effort) for a in spec.get("effort_args", [])] if effort else []
+    if team:
+        cfg = spec["team"]
+        eargs.extend(a.format(n=len(team)) for a in cfg["args"])
+        for role in team:
+            eargs.extend(a.format(name=role["name"], file=role["file"]) for a in cfg["role_args"])
     base, has_m = _expand(base, "{model_args}", margs)
     base, has_e = _expand(base, "{effort_args}", eargs)
     base = base + ([] if has_m else margs) + ([] if has_e else eargs)
@@ -260,19 +313,204 @@ PROCS: dict[str, subprocess.Popen] = {}
 
 def _kill_tree(proc: subprocess.Popen) -> None:
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-    else:
+        result = subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        if result.returncode == 0 or proc.poll() is not None:
+            return
+        # 受限环境下 taskkill 可能无法枚举进程，仍可用已有句柄结束直接子进程。
+    if proc.poll() is None:
         proc.kill()
+
+
+def _event(line) -> dict:
+    try:
+        data = json.loads(line)
+        return data if isinstance(data, dict) else {}
+    except (ValueError, RecursionError):
+        return {}
+
+
+def _codex_tokens(usage, *, rollout=False) -> int | None:
+    """与 codex exec 的 tokens used 一致，扣除缓存命中的输入。"""
+    if not isinstance(usage, dict):
+        return None
+    total = usage.get("total_tokens")
+    if not rollout:
+        parts = [usage.get(k) for k in ("input_tokens", "output_tokens")]
+        counts = [n for n in parts if isinstance(n, int)]
+        if counts:
+            total = sum(counts)
+    if not isinstance(total, int):
+        return None
+    cached = usage.get("cached_input_tokens")
+    return max(0, total - (cached if isinstance(cached, int) else 0))
+
+
+class Rollout:
+    """只读新增的完整行。子会话会带上父历史，身份只认第一条元数据。"""
+
+    def __init__(self, home: Path, tid: str):
+        self.home, self.tid = home, tid
+        self.path = None
+        self.offset = 0
+        self.history_start = None
+        self.info = {}
+
+    def read(self, final=False) -> dict:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", self.tid):
+            return {}
+        try:
+            if not self.path:
+                self.path = next(self.home.glob(f"*/*/*/rollout-*-{self.tid}.jsonl"), None)
+            if self.path:
+                with self.path.open("rb") as f:
+                    f.seek(self.offset)
+                    for line in f:
+                        if not final and not line.endswith(b"\n"):
+                            break
+                        self.consume(_event(line))
+                        self.offset += len(line)
+        except OSError:
+            pass
+        return self.info.copy()
+
+    def consume(self, entry):
+        kind, data = entry.get("type"), entry.get("payload")
+        if not isinstance(data, dict):
+            return
+        if kind == "session_meta" and not self.offset:
+            self.info["name"] = data.get("agent_role") or ""
+            try:
+                self.history_start = int(data.get("subagent_history_start_ordinal"))
+            except (TypeError, ValueError, OverflowError):
+                pass
+        if self.history_start is not None:
+            try:
+                if int(entry.get("ordinal")) < self.history_start:
+                    return
+            except (TypeError, ValueError, OverflowError):
+                return
+        if kind == "turn_context":
+            self.info.update(model=data.get("model"), effort=data.get("effort"))
+        elif kind == "event_msg":
+            event = data.get("type")
+            if event == "token_count":
+                info = data.get("info")
+                usage = info.get("total_token_usage") if isinstance(info, dict) else None
+                tokens = _codex_tokens(usage, rollout=True)
+                if tokens is not None:
+                    self.info["tokens"] = tokens
+            elif event == "task_complete":
+                self.info.update(status="done", summary=data.get("last_agent_message") or "")
+            elif event in ("turn_aborted", "task_failed", "turn_failed", "error"):
+                self.info.update(status="failed", summary=str(data.get("message") or event))
+            elif event == "task_started":
+                self.info.update(status="working", summary="")
+
+
+def _stream_team(proc, prompt, timeout, home, resume, on_event, known):
+    """三个管道独立读写。即使组长静默等待，也定时查看子线程的 rollout。"""
+    lines = Queue(maxsize=256)
+    deadline = time.monotonic() + timeout
+    children = {tid: Rollout(home, tid) for tid in known}
+    seen = {}
+    sid, message, usage, model, effort = resume, "", None, None, None
+
+    def feed():
+        try:
+            with proc.stdin:
+                proc.stdin.write(prompt)
+        except (BrokenPipeError, OSError):
+            pass
+
+    def collect():
+        try:
+            with proc.stdout:
+                for line in proc.stdout:
+                    lines.put(line)
+        finally:
+            lines.put(None)
+
+    def refresh(final=False):
+        for tid, log in children.items():
+            info = log.read(final)
+            if seen.get(tid) != info:
+                if on_event:
+                    on_event(tid, info)
+                seen[tid] = info
+
+    timed_out = False
+    next_check = 0
+    with ThreadPoolExecutor(3) as pool:
+        stderr = pool.submit(proc.stderr.read)
+        pool.submit(feed)
+        reader = pool.submit(collect)
+        try:
+            while True:
+                now = time.monotonic()
+                if now >= deadline and not timed_out and proc.poll() is None:
+                    timed_out = True
+                    _kill_tree(proc)
+                if now >= next_check:
+                    refresh()
+                    next_check = now + .5
+                try:
+                    line = lines.get(timeout=.1)
+                except Empty:
+                    continue
+                if line is None:
+                    break
+                event = _event(line)
+                kind = event.get("type")
+                if kind == "thread.started" and isinstance(event.get("thread_id"), str):
+                    sid = event.get("thread_id") or sid
+                if kind in ("thread.started", "turn.started", "turn.completed", "turn_context"):
+                    model = event.get("model") or model
+                    effort = event.get("effort") or event.get("reasoning_effort") or effort
+                if kind == "turn.completed":
+                    usage = _codex_tokens(event.get("usage"))
+                item = event.get("item")
+                if kind != "item.completed" or not isinstance(item, dict):
+                    continue
+                if item.get("type") == "agent_message":
+                    message = item.get("text") or ""
+                if item.get("type") == "collab_tool_call" and item.get("tool") == "spawn_agent":
+                    for tid in item.get("receiver_thread_ids") or []:
+                        if isinstance(tid, str) and tid and tid not in children:
+                            children[tid] = Rollout(home, tid)
+                    refresh()
+            try:
+                proc.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _kill_tree(proc)
+                proc.wait()
+            reader.result()
+            refresh(final=True)
+        except BaseException:
+            if proc.poll() is None:
+                _kill_tree(proc)
+            # 消费者异常时也要放行阻塞在有界队列上的读线程。
+            while not reader.done():
+                try:
+                    lines.get(timeout=.1)
+                except Empty:
+                    pass
+            raise
+    main = Rollout(home, sid).read(final=True) if sid else {}
+    status = "timeout" if timed_out else ("failed" if proc.returncode else "done")
+    return RunResult(status, message, stderr.result(), main.get("tokens", usage), sid,
+                     main.get("model") or model, main.get("effort") or effort)
 
 
 def run_agent(spec: dict, prompt: str, cwd: str, write: bool, timeout_s: float,
               env_extra: dict[str, str] | None = None,
-              resume_session_id: str | None = None, model: str = "", effort: str = "") -> RunResult:
+              resume_session_id: str | None = None, model: str = "", effort: str = "",
+              team: list[dict] | None = None, on_event=None, known_threads=()) -> RunResult:
     fd, outfile = tempfile.mkstemp(prefix="agenthub-", suffix=".txt")
     os.close(fd)
     try:
         cmd, stdin_text = build_command(spec, prompt, write, outfile, resume_session_id,
-                                      model, effort)
+                                      model, effort, team)
         env = {**os.environ, **utf8_env(), **(spec.get("env") or {}), **(env_extra or {})}
         try:
             proc = subprocess.Popen(
@@ -285,6 +523,13 @@ def run_agent(spec: dict, prompt: str, cwd: str, write: bool, timeout_s: float,
         key = (env_extra or {}).get("AGENTHUB_AGENT_ID")
         if key:
             PROCS[key] = proc
+        if team:
+            home = Path(env.get("CODEX_HOME") or "~/.codex").expanduser() / "sessions"
+            res = _stream_team(proc, stdin_text, timeout_s, home, resume_session_id, on_event, known_threads)
+            res.output = parse_output({"parse": "file"}, res.output, outfile)
+            if res.status == "failed" and not res.output:
+                res.output = res.stderr.strip()[-2000:]
+            return res
         try:
             stdout, stderr = proc.communicate(stdin_text, timeout=timeout_s)
         except subprocess.TimeoutExpired:

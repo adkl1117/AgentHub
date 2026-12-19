@@ -14,6 +14,7 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 - **子 agent**：由 `hub_call` 启动，只做一件有边界的事，做完就结束。
   任务开头的 `[AgentHub]` 行会给出你的 `agent_id` 和上级 id。
 - 子 agent 原则上自己完成，不再往下派活。确实需要时可以再派一层，平台最多允许 2 层。
+- **小队成员**：Codex 组长按角色名单在内部派出的子 agent。由 AgentHub 自动登记，自己不调用 `hub_*`，结论直接交给组长。
 
 ## 2. 生命周期
 
@@ -29,7 +30,8 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 `platform` 填 `claude`、`codex`、`codex-deepseek` 或 `antigravity`。
 `antigravity` 最便宜（默认 flash 模型），适合查资料、读代码、整理清单这类简单子任务；它要求 Antigravity 开着且桥接在线，`hub_agents` 的 `callable_platforms` 里没有它就换别的平台。
 调 antigravity 时可加 `model`：`flash_lite`、`flash`（默认）、`pro`，或 Antigravity 里的具体模型名（例如 `gemini-4-hydrogen-xhigh`；写 `hydrogen xhigh` 会自动补全成它）。模型名不存在时 Antigravity 会改用 flash。
-编程任务默认派 `codex`（不传 model/effort 时用 gpt-6.2-sol + high）；作为主 agent 统筹一个项目时，按 `agenthub-lead` skill 的"规划 → Codex 编程 → 审核 → 返工"流程走。
+编程任务默认派 `codex`（不传 model/effort 时用 gpt-6.3-astra：写文件的编程任务 medium，只读的规划、调研、审查 high）；作为主 agent 统筹一个项目时，按 `agenthub-lead` skill 的"规划 → Codex 编程 → 审核 → 返工"流程走。
+一件事要几个 agent 各担一职时（跨平台的合作项目，或让 Codex 在内部派多个子 agent），看 `agenthub-project` skill。
 `responsibility` 用一句话写清楚，例如"实现登录接口并补单元测试"。
 
 ## 3. 派活（主 agent）
@@ -39,7 +41,8 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 3. 等结果用 `hub_result(call_id, wait_sec=50)`，没完成就再调一次。不要用更短的间隔反复查。
 4. `hub_calls(status="active")` 看进行中的调用；不要的用 `hub_cancel(caller_id, call_id, reason)` 取消。
 5. `hub_result` 返回 `waiting_for_parent` 是子 agent 在提问（带 `question`）：用 `hub_continue(caller_id, call_id, reply)` 答复，它会带着原上下文继续，再照常 `hub_result`。
-6. 完整输出只内联返回一次；之后（包括服务重启后）可读返回的 `output_path` 文件。
+6. `hub_call` 给 `codex` 时可带 `team=[{name, responsibility, instructions?, model?, effort?}]`，让它派出多个内部子 agent；多平台分工用 `hub_project_start`。写法见 `agenthub-project`。
+7. 完整输出只内联返回一次；返回里有 `output_path` 的，之后（包括服务重启后）可以再读那个文件，没有的就当场把必要依据记下来。
 
 子 agent **看不到你的对话**，所以 `task` 要自带全部必要信息，按这个格式写：
 
@@ -48,14 +51,19 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 背景：只写子 agent 必须知道的，其余给文件路径
 范围：可以改/读哪些文件；不能碰哪些
 完成标准：怎样算做完（例如 pytest tests/test_x.py 通过）
-交付：结论 + 改动文件列表；过程写进自己的记录
+交付：结论 + 改动文件列表
 ```
 
 子 agent 默认**只读**。需要写文件时传 `write=true`：返回里若有 `write: "pending"`，说明在等用户于控制台批准这一次请求，照常 `hub_result` 等结果即可；用户可能改成只读运行或拒绝（拒绝时结果为 failed），不要重复发起。
-写任务要带 `write_paths`（可改的文件/目录，缺省为整个 cwd）；并行派活时范围不能重叠，重叠的 `hub_call` 会被拒绝；越界改动会被记录并通知你（不会自动回滚）。
+写任务要带 `write_paths`（可改的文件/目录，缺省为整个 cwd）。它能保证什么：
+
+- **派活时**：和进行中的写任务范围重叠会被拒绝。
+- **结束后**：`cwd` 在 git 仓库里会比较 `git status`（`scope_violations`）；命令行平台的 `cwd` 正好是受保护目录配置的 `root` 时，会另外比较配置里列出的目录（`scope_report`）。发现范围外的改动会通知上级，不会自动回滚。怎么处理见 `agenthub-lead` 第 3 节。两样都没有就不查。
+- **不能保证**：它不拦截写入。真正限制写入的是各平台自己的沙箱，通常只管到 `cwd`。子 agent 必须自己守住范围，要改范围外的文件就先问上级。
+
 两个 agent 不要同时改同一个文件。在 `note` 里写清楚你正在改的文件。
 
-命令行子 agent 调 `hub_ask` 后直接结束本轮（把进度写进笔记），上级答复后会用原会话唤醒；能阻塞的平台（如 Antigravity）可用 `wait_sec` 等答复。
+命令行子 agent 调 `hub_ask` 后直接结束本轮（把进度写进笔记；没有笔记就写进本轮回复），上级答复后会用原会话唤醒；能阻塞的平台（如 Antigravity）可用 `wait_sec` 等答复。
 
 ## 4. 传话格式
 
@@ -81,7 +89,14 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 
 ## 6. 自己做记录
 
-每个 agent 在工作目录维护 `.agenthub/notes/<agent_id>.md`，平台不保存这些内容：
+主 agent 在工作目录维护 `.agenthub/notes/<agent_id>.md`，平台不保存这些内容。子 agent 看自己的权限：
+
+- 按任务开头的提示：提示给了笔记路径才写，只读任务和没给路径的不写，也不要为此申请写权限。
+- 不写笔记时，把结论、必要的依据和产出路径写进最终回复，不写尝试过程。命令行平台会把完整回复交给上级。
+- 桥接平台（`antigravity`）的最终回复不会交回 AgentHub，上级必须知道的内容要写进 `hub_done` 的 summary。
+- Codex 小队成员不写笔记，只向组长交结论。
+
+笔记格式：
 
 ```
 # <agent_id> · <平台> · <职责>
@@ -91,7 +106,7 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 ## 待办/风险
 ```
 
-想了解别的 agent 的详细现状，先看 `hub_agents()` 的职责和备注，再读对方的记录文件，不要发消息去问。
+想了解别的 agent 的详细现状，先看 `hub_agents()` 的职责和备注，再读对方的记录文件或 `output_path`，不要发消息去问。
 
 ## 7. 出错时
 

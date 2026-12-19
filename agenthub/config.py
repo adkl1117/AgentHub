@@ -54,6 +54,10 @@ class Settings:
         return self.home / "work"
 
     @property
+    def scope_file(self) -> Path:
+        return self.home / "config" / "scope.json"
+
+    @property
     def rules_file(self) -> Path:
         local = self.home / "config" / "rules.json"
         return local if local.exists() else REPO_ROOT / "config" / "rules.json"

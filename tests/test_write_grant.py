@@ -61,6 +61,8 @@ def test_readonly_runs_without_write(hub, tmp_path, monkeypatch):
         res = await hub.result(r["call_id"], wait_sec=10)
         assert res["status"] == "done"
         assert seen[0]["write"] is False and "只读运行" in seen[0]["prompt"]
+        assert "只读任务：不写任何文件，包括笔记" in seen[0]["prompt"]
+        assert ".agenthub/notes/" not in seen[0]["prompt"]
     asyncio.run(go())
 
 
@@ -132,4 +134,24 @@ def test_http_decision(hub, tmp_path, monkeypatch):
         finally:
             server.should_exit = True
             await task
+    asyncio.run(go())
+
+def test_note_prompt_by_effective_paths(hub, tmp_path, monkeypatch):
+    seen = _spy(monkeypatch)
+    hub.allow_write = True
+
+    async def go():
+        main = hub.register("claude", "主控")["agent_id"]
+        for paths in (None, ["src"], [".agenthub/notes"]):
+            r = await hub.call(main, "fake", "测试", "x", str(tmp_path), write=bool(paths), write_paths=paths)
+            assert (await hub.result(r["call_id"], 10))["status"] == "done"
+            prompt = seen[-1]["prompt"]
+            assert "写结论、依据和产出文件路径" in prompt
+            if paths is None:
+                assert "只读任务：不写任何文件，包括笔记；结论和依据写在最终回复里" in prompt
+            elif paths == ["src"]:
+                assert "不写笔记文件" in prompt and ".agenthub/notes/" not in prompt
+            else:
+                assert f".agenthub/notes/{r['sub_agent_id']}.md" in prompt
+
     asyncio.run(go())
