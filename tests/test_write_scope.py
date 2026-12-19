@@ -1,5 +1,6 @@
 """写权限：按授权自动放行、写入范围冲突、越界检测。"""
 import asyncio
+import json
 import os
 import subprocess
 import time
@@ -157,7 +158,30 @@ def test_scope_violation_detected(hub, tmp_path):
     asyncio.run(go())
 
 
-def test_scope_check_skipped_without_git(hub, tmp_path):
+def test_overlapping_writers(hub, tmp_path, monkeypatch):
+    import agenthub.server as srv
+
+    def writer(folder):
+        cid = hub.store.start_call("parent", folder, "fake", folder)
+        hub.store.update_call(cid, write_paths=json.dumps([srv._norm(str(tmp_path / folder))]), write_flag=1)
+        return cid
+
+    hub.store.finish_call(writer("past"), "done", "", "")
+    time.sleep(.02)
+    cid = writer("mine")
+    hub.store.finish_call(writer("parallel"), "done", "", "")
+    writer("active")
+    files = {"mine/a", "parallel/b", "active/c", "past/d"}
+    monkeypatch.setattr(srv, "_git_state", lambda cwd: (cwd, files))
+    asyncio.run(hub._scope_check(cid, str(tmp_path), (str(tmp_path), set())))
+    result = hub._call_extras(hub.store.call(cid))
+    assert result["scope_check"] == "shared(2)"
+    assert result["scope_violations"] == ["past/d"]
+
+
+def test_scope_check_skipped_without_git(hub, tmp_path, monkeypatch):
+    # --basetemp 可以放在仓库内，不能让 Git 向上找到外层仓库。
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     hub.allow_write = True
 
     async def go():

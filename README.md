@@ -66,7 +66,7 @@ Double-click `start.bat` in the code folder. It starts the server from the code 
 The skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) fixes the division of labour:
 
 - **Claude (lead, Opus recommended)** splits the task, writes task sheets, reviews and reports. It does not write code itself.
-- **Codex (sub-agent)** writes code and tests. Default model `gpt-6.2-sol` with reasoning effort `high`, set as `default_model` / `default_effort` in `config/agents.json`; values passed to `hub_call` win.
+- **Codex (sub-agent)** writes code and tests. Default model `gpt-6.3-astra`, with reasoning effort `medium` for coding and `high` for read-only work (planning, research, review), set as `default_model` / `default_effort` / `default_effort_readonly` in `config/agents.json`; values passed to `hub_call` win.
 - After Codex hands back, Claude reads the diff and runs the tests. A failed review goes back with comments, at most once per task; after that it is your call.
 - Research and writing can still go to `antigravity` or `codex-deepseek`.
 
@@ -78,9 +78,16 @@ Run `scripts\install.ps1` once more to copy the skill, then in Claude Code (Opus
 
 Note: if `D:\AgentHub\config\agents.json` exists, it **replaces** the code folder's `config/agents.json` completely. `hub.agents_file` in `hub_agents` shows which one is in effect.
 
+### Several agents with separate duties
+
+The skill [`skills/agenthub-project/SKILL.md`](skills/agenthub-project/SKILL.md) explains how to split duties. There are two ways:
+
+- **Collaboration project** (across tools): AgentHub runs the roles in dependency order, in parallel where possible, and passes each role's conclusion on. A reviewer's "changes" sends the work back once; after that it is your call. Start it on the console page "Projects" or with `hub_project_start`. Templates are in `config/teams.json`.
+- **Codex squad** (inside one Codex call): pass `team=[{name, responsibility, …}]` to `hub_call` and Codex spawns one internal sub-agent per role. They share the write access of the leading Codex agent, so no single role can be made read-only. Your own Codex config is not changed.
+
 ### The console
 
-Open <http://127.0.0.1:8765/>. The left sidebar switches between "Needs you", "Work streams", "Tickets", "Agents & messages" and "Release & push"; demo projects with a `play` entry also appear there. The interface is available in English and Chinese.
+Open <http://127.0.0.1:8765/>. The left sidebar switches between "Needs you", "Projects", "Work streams", "Tickets", "Agents & messages" and "Release & push"; demo projects with a `play` entry also appear there. The interface is available in English and Chinese.
 
 - **Command structure**: nested circles; an outer circle calls the inner ones.
 - **Conversation**: shown like a chat. ▼ is an order from above, ▲ a report from below; filter by team. Message bodies are gone after reading, so only roles and result summaries remain.
@@ -102,6 +109,7 @@ AgentHub never reads any tool's login tokens and never calls private APIs.
 | `hub_call` | Start a sub-agent (`claude` / `codex` / `codex-deepseek` / `antigravity`); returns a `call_id` at once |
 | `hub_result` | Get the result, optionally waiting up to `wait_sec` seconds |
 | `hub_continue` / `hub_cancel` / `hub_calls` | Continue a finished call in the same session, cancel a call, list calls |
+| `hub_project_start` / `hub_project` / `hub_project_retry` / `hub_project_cancel` | Start a collaboration project, follow it, retry unfinished roles, cancel it |
 | `hub_done` | A sub-agent reports what it finished (at most 500 characters); automation tickets also pass `outcome`; optional `tokens` self-report for bridge platforms |
 | `hub_costs` | Cost of finished calls over `days` days (default 7) by platform and model; also in the console and at `GET /api/costs?days=7` |
 | `hub_preflight` | Run a platform's preflight check |
@@ -199,7 +207,7 @@ Die Konfigurationsdateien der Werkzeuge selbst werden **nicht** verändert.
 Der Skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) legt die Arbeitsteilung fest:
 
 - **Claude (Leitung, Opus empfohlen)** zerlegt die Aufgabe, schreibt Aufgabenblätter, prüft und berichtet, schreibt aber selbst keinen Code.
-- **Codex (Sub-Agent)** schreibt Code und Tests. Standardmodell `gpt-6.2-sol` mit Denkstufe `high`, festgelegt als `default_model` / `default_effort` in `config/agents.json`; Werte aus `hub_call` haben Vorrang.
+- **Codex (Sub-Agent)** schreibt Code und Tests. Standardmodell `gpt-6.3-astra`, Denkstufe `medium` beim Programmieren und `high` bei reinen Leseaufgaben (Planung, Recherche, Review), festgelegt als `default_model` / `default_effort` / `default_effort_readonly` in `config/agents.json`; Werte aus `hub_call` haben Vorrang.
 - Nach der Rückgabe liest Claude den Diff und führt die Tests aus. Bei Mängeln geht die Aufgabe mit Anmerkungen zurück, höchstens einmal; danach entscheidest du.
 - Recherche und Texte können weiterhin an `antigravity` oder `codex-deepseek` gehen.
 
@@ -211,9 +219,16 @@ Der Skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) legt 
 
 Hinweis: Existiert `D:\AgentHub\config\agents.json`, **ersetzt** sie `config/agents.json` im Code-Ordner vollständig. `hub.agents_file` in `hub_agents` zeigt, welche gilt.
 
+### Mehrere Agenten mit eigenen Aufgaben
+
+Der Skill [`skills/agenthub-project/SKILL.md`](skills/agenthub-project/SKILL.md) erklärt, wie man Aufgaben aufteilt. Es gibt zwei Wege:
+
+- **Gemeinschaftsprojekt** (werkzeugübergreifend): AgentHub startet die Rollen nach ihren Abhängigkeiten, wo möglich parallel, und reicht die Ergebnisse weiter. Verlangt der Prüfer Änderungen, geht die Arbeit einmal zurück; danach entscheiden Sie. Start auf der Konsolenseite „Projects“ oder mit `hub_project_start`. Vorlagen stehen in `config/teams.json`.
+- **Codex-Team** (innerhalb eines Codex-Aufrufs): `team=[{name, responsibility, …}]` an `hub_call` übergeben, und Codex startet je Rolle einen internen Sub-Agenten. Alle teilen sich die Schreibrechte des leitenden Codex-Agenten; eine einzelne Rolle lässt sich nicht auf Nur-Lesen setzen. Ihre eigene Codex-Konfiguration bleibt unverändert.
+
 ### Die Konsole
 
-<http://127.0.0.1:8765/> öffnen. Die linke Seitenleiste wechselt zwischen „Needs you“, „Work streams“, „Tickets“, „Agents & messages“ und „Release & push“; Demo-Projekte mit `play`-Eintrag erscheinen dort ebenfalls. Die Oberfläche gibt es auf Englisch und Chinesisch; Schaltflächen werden hier mit ihren englischen Namen genannt.
+<http://127.0.0.1:8765/> öffnen. Die linke Seitenleiste wechselt zwischen „Needs you“, „Projects“, „Work streams“, „Tickets“, „Agents & messages“ und „Release & push“; Demo-Projekte mit `play`-Eintrag erscheinen dort ebenfalls. Die Oberfläche gibt es auf Englisch und Chinesisch; Schaltflächen werden hier mit ihren englischen Namen genannt.
 
 - **Befehlsstruktur**: verschachtelte Kreise; ein äußerer Kreis ruft die inneren auf.
 - **Gespräche**: wie ein Chat. ▼ ist eine Anweisung von oben, ▲ ein Bericht nach oben; nach Team filterbar. Nachrichtentexte sind nach dem Lesen gelöscht, sichtbar bleiben Rollen und Ergebniszusammenfassungen.
@@ -235,6 +250,7 @@ AgentHub liest niemals Anmelde-Tokens der Werkzeuge und ruft keine nicht-öffent
 | `hub_call` | Einen Sub-Agenten starten (`claude` / `codex` / `codex-deepseek` / `antigravity`); liefert sofort eine `call_id` |
 | `hub_result` | Ergebnis abrufen, optional bis zu `wait_sec` Sekunden warten |
 | `hub_continue` / `hub_cancel` / `hub_calls` | Einen beendeten Aufruf in derselben Sitzung fortsetzen, einen Aufruf abbrechen, Aufrufe auflisten |
+| `hub_project_start` / `hub_project` / `hub_project_retry` / `hub_project_cancel` | Gemeinschaftsprojekt starten, verfolgen, offene Rollen wiederholen, abbrechen |
 | `hub_done` | Ein Sub-Agent meldet, was er erledigt hat (höchstens 500 Zeichen); Automatisierungs-Tickets geben zusätzlich `outcome` an; optional selbst gemeldete `tokens` für Bridge-Plattformen |
 | `hub_costs` | Kosten beendeter Aufrufe der letzten `days` Tage (Standard 7) nach Plattform und Modell; auch in der Konsole und unter `GET /api/costs?days=7` |
 | `hub_preflight` | Die Vorabprüfung einer Plattform ausführen |
@@ -336,7 +352,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) 把分工固定下来：
 
 - **Claude（主 agent，建议 Opus）**：拆任务、写任务单、审核、汇报，不自己写代码。
-- **Codex（子 agent）**：写代码和测试。默认模型 `gpt-6.2-sol`、推理强度 `high`，写在 `config/agents.json` 的 `default_model` / `default_effort`，`hub_call` 不传 model/effort 时就用它们（传了就以传的为准）。
+- **Codex（子 agent）**：写代码和测试。默认模型 `gpt-6.3-astra`，编程用推理强度 `medium`，只读的思考类工作（规划、调研、审查）用 `high`，写在 `config/agents.json` 的 `default_model` / `default_effort` / `default_effort_readonly`，`hub_call` 不传 model/effort 时就用它们（传了就以传的为准）。
 - Codex 交回后 Claude 读 diff、自己跑测试，不通过就带意见返工，同一任务最多返工 1 次，再不过就交给你决定。
 - 查资料、写文档这类文本活仍可派 `antigravity` 或 `codex-deepseek`。
 
@@ -348,9 +364,16 @@ skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) 把分工
 
 注意：如果 `D:\AgentHub\config\agents.json` 存在，它会**整份**覆盖代码目录里的 `config/agents.json`。改了代码目录的配置后，要么删掉那份覆盖，要么同步过去。`hub_agents` 返回的 `hub.agents_file` 显示实际生效的是哪一份。
 
+### 多个 agent 各担一职
+
+怎么划分职责写在 skill [`skills/agenthub-project/SKILL.md`](skills/agenthub-project/SKILL.md) 里。有两种方式：
+
+- **合作项目**（跨平台）：AgentHub 按依赖顺序推进各个角色，能并行就并行，并把上游结论交给下游。审查要求修改时自动返工一次，之后由你决定。在控制台「合作项目」页发起，或用 `hub_project_start`。模板在 `config/teams.json`。
+- **Codex 小队**（在一次 Codex 调用内部）：给 `hub_call` 传 `team=[{name, responsibility, …}]`，Codex 会为每个角色派一个内部子 agent。它们共用 Codex 组长的写权限，不能单独把某个角色设成只读。不会改动你自己的 Codex 配置。
+
 ### 控制台
 
-打开 <http://127.0.0.1:8765/>：左边栏切换「待你决定」「工作串」「工单与提交」「agent 与沟通」「发布与推送」，配置了 `play` 的演示项目也会出现在左边栏里，点开就能玩。界面有中文和英文两种。
+打开 <http://127.0.0.1:8765/>：左边栏切换「待你决定」「合作项目」「工作串」「工单与提交」「agent 与沟通」「发布与推送」，配置了 `play` 的演示项目也会出现在左边栏里，点开就能玩。界面有中文和英文两种。
 
 - **指挥关系**：用嵌套的圈表示，外圈包含内圈，就是外圈在调用内圈。
 - **沟通**：按聊天的样子显示。▼ 表示上级下达，▲ 表示下级汇报，可以按团队筛选。消息正文读后就删了，这里只显示职责和结果摘要。
@@ -376,6 +399,7 @@ skill [`skills/agenthub-lead/SKILL.md`](skills/agenthub-lead/SKILL.md) 把分工
 | `hub_call` | 派一个子 agent（`claude` / `codex` / `codex-deepseek` / `antigravity`），立刻返回 `call_id` |
 | `hub_result` | 查结果，可以等最多 `wait_sec` 秒 |
 | `hub_continue` / `hub_cancel` / `hub_calls` | 在同一会话里续跑已结束的调用、取消调用、列出调用 |
+| `hub_project_start` / `hub_project` / `hub_project_retry` / `hub_project_cancel` | 发起合作项目、查看进度、重试没完成的角色、取消 |
 | `hub_done` | 子 agent 交差，写"完成了什么"（不超过 500 字）；自动化工单还要传 `outcome`；可选 `tokens`（整数）自报用量，只对拿不到用量的桥接平台（antigravity）生效，成本统计里单独标为自报 |
 | `hub_costs` | 近 `days` 天（默认 7）终态调用的成本：按平台、平台+模型汇总调用数、成败、tokens 总和/平均、平均/总耗时，拿不到 tokens 的调用单独计数；控制台有同样的"成本对比"表，接口 `GET /api/costs?days=7` |
 | `hub_preflight` | 运行某个平台的预检命令 |

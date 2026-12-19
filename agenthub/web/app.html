@@ -48,6 +48,7 @@
   <div class="brand">AgentHub<small>多 agent 协作 · 只在本机</small></div>
   <div class="grp">工作</div>
   <a href="#decide" data-v="decide"><span class="ic">!</span>待你决定<span class="n" id="n-decide">0</span></a>
+  <a href="#collab" data-v="collab"><span class="ic">◇</span>合作项目<span class="n" id="n-collab">0</span></a>
   <a href="#flow" data-v="flow"><span class="ic">≋</span>工作串<span class="n" id="n-flow">0</span></a>
   <a href="#tickets" data-v="tickets"><span class="ic">＋</span>工单与提交</a>
   <div class="grp">agent</div>
@@ -63,6 +64,7 @@
 <script src="/static/i18n.js"></script>
 <script>
 const VIEWS = { decide: "/console?embed=1&view=decide", flow: "/flow?embed=1", tickets: "/console?embed=1&view=tickets",
+                collab: "/console?embed=1&view=collab",
                 agents: "/console?embed=1&view=agents", release: "/console?embed=1&view=release" };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 let plays = {};
@@ -79,6 +81,10 @@ async function tick() {
     const s = await (await fetch("/api/state", { cache: "no-store" })).json();
     const d = (s.decisions || []).length + (s.write_requests || []).length;
     const nd = document.getElementById("n-decide"); nd.textContent = d; nd.classList.toggle("hot", d > 0);
+    const projects = s.collab?.projects || [], badge = document.getElementById("n-collab");
+    badge.textContent = projects.filter(p => p.status === "running").length;
+    badge.classList.toggle("hot", projects.some(p => p.status === "need_human" ||
+      p.roles.some(r => r.status === "need_human" || (!p.external && r.status === "waiting_for_parent"))));
     document.getElementById("n-flow").textContent = (s.tickets || []).filter(t => !["done", "closed"].includes(t.status)).length;
     const ap = s.autopilot || {}, apb = document.getElementById("apb");
     apb.hidden = !ap.active;

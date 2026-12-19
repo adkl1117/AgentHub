@@ -14,6 +14,7 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 - **子 agent**：由 `hub_call` 启动，只做一件有边界的事，做完就结束。
   任务开头的 `[AgentHub]` 行会给出你的 `agent_id` 和上级 id。
 - 子 agent 原则上自己完成，不再往下派活。确实需要时可以再派一层，平台最多允许 2 层。
+- **小队成员**：Codex 组长按角色名单在内部派出的子 agent。由 AgentHub 自动登记，自己不调用 `hub_*`，结论直接交给组长。
 
 ## 2. 生命周期
 
@@ -29,7 +30,8 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 `platform` 填 `claude`、`codex`、`codex-deepseek` 或 `antigravity`。
 `antigravity` 最便宜（默认 flash 模型），适合查资料、读代码、整理清单这类简单子任务；它要求 Antigravity 开着且桥接在线，`hub_agents` 的 `callable_platforms` 里没有它就换别的平台。
 调 antigravity 时可加 `model`：`flash_lite`、`flash`（默认）、`pro`，或 Antigravity 里的具体模型名（例如 `gemini-4-hydrogen-xhigh`；写 `hydrogen xhigh` 会自动补全成它）。模型名不存在时 Antigravity 会改用 flash。
-编程任务默认派 `codex`（不传 model/effort 时用 gpt-6.2-sol + high）；作为主 agent 统筹一个项目时，按 `agenthub-lead` skill 的"规划 → Codex 编程 → 审核 → 返工"流程走。
+编程任务默认派 `codex`（不传 model/effort 时用 gpt-6.3-astra：写文件的编程任务 medium，只读的规划、调研、审查 high）；作为主 agent 统筹一个项目时，按 `agenthub-lead` skill 的"规划 → Codex 编程 → 审核 → 返工"流程走。
+一件事要几个 agent 各担一职时（跨平台的合作项目，或让 Codex 在内部派多个子 agent），看 `agenthub-project` skill。
 `responsibility` 用一句话写清楚，例如"实现登录接口并补单元测试"。
 
 ## 3. 派活（主 agent）
@@ -39,7 +41,8 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 3. 等结果用 `hub_result(call_id, wait_sec=50)`，没完成就再调一次。不要用更短的间隔反复查。
 4. `hub_calls(status="active")` 看进行中的调用；不要的用 `hub_cancel(caller_id, call_id, reason)` 取消。
 5. `hub_result` 返回 `waiting_for_parent` 是子 agent 在提问（带 `question`）：用 `hub_continue(caller_id, call_id, reply)` 答复，它会带着原上下文继续，再照常 `hub_result`。
-6. 完整输出只内联返回一次；之后（包括服务重启后）可读返回的 `output_path` 文件。
+6. `hub_call` 给 `codex` 时可带 `team=[{name, responsibility, instructions?, model?, effort?}]`，让它派出多个内部子 agent；多平台分工用 `hub_project_start`。写法见 `agenthub-project`。
+7. 完整输出只内联返回一次；之后（包括服务重启后）可读返回的 `output_path` 文件。
 
 子 agent **看不到你的对话**，所以 `task` 要自带全部必要信息，按这个格式写：
 

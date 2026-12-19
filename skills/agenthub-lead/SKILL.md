@@ -1,6 +1,6 @@
 ---
 name: agenthub-lead
-description: 以 AgentHub 名义启动或推进一个项目时使用（用户说"用 AgentHub 做…"、"/agenthub-lead …"）：Claude 当主 agent 只做规划和审核，不自己写代码；编程派给 Codex 子 agent（默认 gpt-6.2-sol、推理 high），结果回到 Claude 审核，不过就带意见返工。
+description: 以 AgentHub 名义启动或推进一个项目时使用（用户说"用 AgentHub 做…"、"/agenthub-lead …"）：Claude 当主 agent 只做规划和审核，不自己写代码；编程派给 Codex 子 agent（默认 gpt-6.3-astra、编程用推理 medium），结果回到 Claude 审核，不过就带意见返工。
 ---
 
 # AgentHub 主 agent：规划 + 审核，Codex 编程
@@ -10,7 +10,7 @@ description: 以 AgentHub 名义启动或推进一个项目时使用（用户说
 | 角色 | 谁 | 做什么 |
 |---|---|---|
 | 主 agent | Claude（你，建议 Opus） | 理解目标、拆任务、写任务单、审核、向用户汇报。**不自己改代码**，只读代码和跑检查。 |
-| 编程子 agent | `codex` | 写代码、补测试、跑测试。默认模型 `gpt-6.2-sol`、推理 `high`（agents.json 的 default_model/default_effort，不用传）。 |
+| 编程子 agent | `codex` | 写代码、补测试、跑测试。默认模型 `gpt-6.3-astra`；编程用推理 `medium`，派它做规划、调研、审查等只读思考工作时用 `high`（agents.json 的 default_model/default_effort/default_effort_readonly，不用传）。 |
 | 文本子 agent | `antigravity`（便宜）或 `codex-deepseek` | 查资料、读代码列清单、写文档草稿。只读。 |
 
 通用规则（登记、传话格式、省 token、记录）照 `agenthub-protocol`，这里只写流程。
@@ -18,9 +18,15 @@ description: 以 AgentHub 名义启动或推进一个项目时使用（用户说
 ## 1. 开工
 
 1. `hub_register("claude", "主控：<项目一句话>")`，记住 `agent_id`。
-2. `hub_agents()`：确认 `callable_platforms` 里有 `codex`，`platforms.codex` 显示 `default_model: gpt-6.2-sol`。没有就告诉用户先启动 AgentHub。
+2. `hub_agents()`：确认 `callable_platforms` 里有 `codex`，`platforms.codex` 显示 `default_model: gpt-6.3-astra`。没有就告诉用户先启动 AgentHub。
 3. 用户只给了少量信息时，先读仓库（README、目录、相关文件）补背景；真正影响结果的问题**攒成一条**问用户，其余自己定并写进计划。
 4. 在 `.agenthub/notes/<agent_id>.md` 写计划：目标、拆分出的任务（每个任务一行：目标 / 文件范围 / 完成标准）、依赖顺序。
+
+选择派法（角色名单的写法见 `agenthub-project` skill）：
+
+- 一个任务一个 Codex：照下面第 2 节派，由你逐个审核。这是默认做法。
+- 一个任务里有几份能并行的读代码、测试或审查工作：在 `hub_call` 里加 `team`，让 Codex 自己派多个子 agent。
+- 角色固定、依赖清楚、要换平台互审：用 `hub_project_start` 交给 AgentHub 推进。你仍要做第 3 节的审核，项目里的审查角色不能代替你。
 
 拆分原则：每个任务一个 Codex 能在 10~30 分钟内做完的边界；能并行的任务 `write_paths` 不重叠；有依赖的按顺序派。
 
@@ -32,7 +38,7 @@ hub_call(caller_id, platform="codex", responsibility="<一句话>",
          write_paths=[<只给这个任务要改的文件/目录>], timeout_min=30)
 ```
 
-- 不传 `model`/`effort`，用默认的 gpt-6.2-sol + high。只有用户要求或任务特别难时才改（如 `effort="xhigh"`）。
+- 不传 `model`/`effort`，用默认的 gpt-6.3-astra + medium。只有用户要求或任务特别难时才改（如 `effort="xhigh"`）。
 - 返回 `write: "pending"` 是在等用户在控制台批准写入，照常等结果，不要重复派。
 - 任务单格式（子 agent 看不到你的对话，必须自带全部信息）：
 
@@ -51,6 +57,7 @@ hub_call(caller_id, platform="codex", responsibility="<一句话>",
 
 拿到 `done` 后，你自己逐条核对，不要只信 summary：
 
+0. **小队**：派活时带了 `team` 的，看返回的 `team` 里每个角色是否真的派出并完成。有 `not_spawned` 的，那份职责算没做。
 1. **范围**：结果里有 `scope_violations` 或改了任务外的文件 → 不通过。
 2. **读 diff**：`git diff`（或读改动文件）看逻辑是否对、有没有漏边界情况、有没有删测试或跳过测试。
 3. **跑检查**：自己跑一遍完成标准里的命令（以及相关的已有测试），以你跑出的结果为准。

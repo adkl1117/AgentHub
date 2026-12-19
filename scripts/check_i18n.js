@@ -64,7 +64,7 @@ function snapshot() {
     await api('/api/events', { kind: 'change', title: 'Change three', body: 'WANT_CODE', source: 'agent', project: 'demo' });
     await sleep(6000);
 
-    const VIEWS = ['/#decide', '/#flow', '/#tickets', '/#agents', '/#release', '/console', '/flow'];
+    const VIEWS = ['/#decide', '/#collab', '/#flow', '/#tickets', '/#agents', '/#release', '/console', '/flow'];
     // ---- 英文模式
     const en = await mk('en'), p = await en.newPage();
     const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => { if (m.type() === 'error' && !/status of 400/.test(m.text())) errs.push('console: ' + m.text()); });

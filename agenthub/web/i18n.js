@@ -12,6 +12,24 @@
 
   // ---------------------------------------------------------------- 词典（整串精确匹配）
   var DICT = {
+    // ---- 合作项目
+    "请填写工作目录的绝对路径": "Enter an absolute path for the working directory",
+    "实现与审查": "Build and review", "调研、实现、审查与总结": "Research, build, review and summarize",
+    "Codex 小队": "Codex squad",
+    "合作项目": "Projects", "发起合作项目": "Start a project",
+    "模板": "Template", "自定义角色": "Custom roles", "工作目录（绝对路径）": "Working directory (absolute path)",
+    "目标": "Goal", "编辑角色（JSON）": "Edit roles (JSON)", "发起项目": "Start project",
+    "排队": "Queued", "受阻": "Blocked", "没派出": "Not dispatched", "已接受": "Accepted", "等你答复": "Awaiting your reply",
+    "小队成员": "Team members", "摘要": "Summary", "平台不可用": "Platform unavailable",
+    "平台不支持小队": "Platform does not support teams", "可写": "Write access", "只读": "Read-only",
+    "依赖": "Depends on", "轮次": "Attempt", "等你批准写入": "Awaiting your write approval",
+    "由上级 agent 答复": "The parent agent will reply", "输入答复": "Enter a reply", "发送答复": "Send reply",
+    "接受现状": "Accept as is", "请填写有效的角色 JSON 数组": "Enter a valid JSON array of roles",
+    "需要重启 AgentHub": "Restart AgentHub to use this feature", "请求失败": "Request failed",
+    "项目已发起。需要写文件时，请到": "Project started. Approve write requests in ",
+    "批准。": ".", "带意见返工": "Rework with feedback", "重跑审查": "Run review again",
+    "发起者": "Started by", "控制台": "Console", "返工意见（必填）": "Rework feedback (required)",
+    "再点一次取消项目": "Click again to cancel project",
     // ---- 页面标题 / 外壳
     "AgentHub 控制台": "AgentHub Console",
     "AgentHub 工作串": "AgentHub Work streams",

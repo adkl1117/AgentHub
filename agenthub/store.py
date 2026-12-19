@@ -134,6 +134,7 @@ ACTIVE = ("working", "waiting", "idle")
 
 # 调用表后加的列（老数据库自动补上）
 CALL_MIGRATIONS = {
+    "team": "TEXT",
     "question": "TEXT",       # 子 agent 向上级提的问题（waiting_for_parent 时有值）
     "asked_at": "REAL",       # 提问时间，用来判断上级是否太久没答复
     "session_id": "TEXT",     # 命令行子 agent 的会话 id，用来 resume 续跑
@@ -142,7 +143,7 @@ CALL_MIGRATIONS = {
     "write_decision": "TEXT", # 写权限审批结果：allow|readonly|deny|timeout
     "write_paths": "TEXT",    # 写入范围（规范化路径的 JSON 列表），进行中的调用据此判断冲突
     "scope_violations": "TEXT",  # 越界改动的文件（JSON 列表）
-    "scope_check": "TEXT",    # ok | violations | skipped(非 git 仓库)
+    "scope_check": "TEXT",    # ok | violations | shared(N) | skipped(非 git 仓库)
     "model": "TEXT",          # 实际（或请求的/默认的）模型
     "model_req": "TEXT",      # 请求的模型，续跑时沿用
     "effort": "TEXT",
@@ -191,9 +192,11 @@ class Store:
                 if col not in cols:
                     self._db.execute(f"ALTER TABLE calls ADD COLUMN {col} {ddl}")
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(agents)")}
-            for col in ("outcome", "model", "effort"):
+            for col in ("outcome", "model", "effort", "thread_id", "team_name"):
                 if col not in cols:
                     self._db.execute(f"ALTER TABLE agents ADD COLUMN {col} TEXT")
+            if "tokens" not in cols:
+                self._db.execute("ALTER TABLE agents ADD COLUMN tokens INTEGER")
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(tickets)")}
             for col, ddl in TICKET_MIGRATIONS.items():
                 if col not in cols:
@@ -239,6 +242,15 @@ class Store:
 
     def agent(self, agent_id: str) -> dict[str, Any] | None:
         return self._one("SELECT * FROM agents WHERE id=?", (agent_id,))
+
+    def team_members(self, parent_id: str) -> list[dict]:
+        return self._all("SELECT * FROM agents WHERE parent_id=? AND thread_id IS NOT NULL ORDER BY started_at",
+                         (parent_id,))
+
+    def close_team(self, parent_id: str, status: str) -> None:
+        now = time.time()
+        self._x("""UPDATE agents SET status=?, ended_at=?, last_seen=? WHERE parent_id=?
+                   AND thread_id IS NOT NULL AND status='working'""", (status, now, now, parent_id))
 
     def touch(self, agent_id: str) -> None:
         self._x("UPDATE agents SET last_seen=? WHERE id=?", (time.time(), agent_id))
@@ -394,7 +406,7 @@ class Store:
     CALL_FIELDS = {"status", "question", "asked_at", "session_id", "cwd", "write_flag", "timeout_s", "write_decision",
                    "write_paths", "scope_violations", "scope_check",
                    "model", "model_req", "effort", "effort_source", "model_source", "encoding_issues",
-                   "output", "tokens", "tokens_source"}
+                   "output", "tokens", "tokens_source", "team"}
 
     def update_call(self, call_id: str, **f: Any) -> None:
         bad = set(f) - self.CALL_FIELDS
@@ -450,6 +462,12 @@ class Store:
                FROM calls ORDER BY started_at DESC LIMIT ?""",
             (limit,))
 
+    def overlapping_writes(self, call_id: str, start: float, end: float) -> list[dict[str, Any]]:
+        """含先结束的并行写调用，排除未获写权限的请求。"""
+        return self._all("""SELECT write_paths FROM calls WHERE id != ? AND write_paths IS NOT NULL
+                            AND write_flag=1 AND started_at <= ? AND (ended_at IS NULL OR ended_at >= ?)""",
+                         (call_id, end, start))
+
     def active_scopes(self) -> list[dict[str, Any]]:
         """进行中（含等审批、等上级答复）且持有写入范围的调用。"""
         return self._all("""SELECT id, platform, responsibility, write_paths FROM calls
@@ -477,7 +495,7 @@ class Store:
             where.append("caller_id=?"); args.append(caller_id)
         if statuses:
             where.append(f"status IN ({','.join('?' * len(statuses))})"); args.extend(statuses)
-        sql = ("SELECT id, caller_id, callee_id, platform, responsibility, status, question, tokens, "
+        sql = ("SELECT id, caller_id, callee_id, platform, responsibility, status, question, tokens, team, "
                "write_decision, scope_violations, scope_check, model, effort, effort_source, model_source, "
                "encoding_issues, started_at, ended_at FROM calls"
                + (" WHERE " + " AND ".join(where) if where else "")

@@ -55,6 +55,16 @@ def test_preflight_configured_and_check(hub, tmp_path):
     asyncio.run(go())
 
 
+def test_preflight_readonly_defaults(hub, tmp_path, monkeypatch):
+    def run(spec, prompt, cwd, write, timeout_s, env, **kw):
+        assert not write and kw == dict(model="test-model", effort="high")
+        return RunResult("done", "EXIT_CODE: 0")
+
+    monkeypatch.setattr(srv, "run_agent", run)
+    hub.specs["fake"].update(default_model="test-model", default_effort="medium", default_effort_readonly="high")
+    assert asyncio.run(hub.preflight("fake", str(tmp_path), "echo ok"))["ok"]
+
+
 def test_build_command_model_effort():
     spec = {"cmd": ["codex", "exec"], "model_args": ["-m", "{model}"],
             "effort_args": ["-c", "model_reasoning_effort={effort}"], "readonly_args": ["--sandbox", "read-only"],
@@ -184,7 +194,23 @@ def test_shipped_codex_defaults():
     from agenthub.config import REPO_ROOT, load_agents
     from agenthub.runner import build_command
     codex = load_agents(REPO_ROOT / "config" / "agents.json")["codex"]
-    assert (codex["default_model"], codex["default_effort"]) == ("gpt-6.2-sol", "high")
+    assert (codex["default_model"], codex["default_effort"]) == ("gpt-6.3-astra", "medium")
+    assert codex["default_effort_readonly"] == "high"
     cmd, _ = build_command(codex, "p", True, "/o", model=codex["default_model"], effort=codex["default_effort"])
-    assert ["-m", "gpt-6.2-sol"] == cmd[cmd.index("-m"):cmd.index("-m") + 2]
-    assert "model_reasoning_effort=high" in cmd and cmd[-1] == "-"
+    assert ["-m", "gpt-6.3-astra"] == cmd[cmd.index("-m"):cmd.index("-m") + 2]
+    assert "model_reasoning_effort=medium" in cmd and cmd[-1] == "-"
+
+
+def test_readonly_effort(hub, tmp_path):
+    hub.specs["fake"].update(default_effort="medium", default_effort_readonly="high",
+                             effort_args=["--effort", "{effort}"])
+    assert hub.list_agents()["platforms"]["fake"]["default_effort_readonly"] == "high"
+
+    async def go():
+        main = hub.register("claude", "主控")["agent_id"]
+        for write, effort, expected in [(False, "", "high"), (True, "", "medium"), (False, "low", "low")]:
+            r = await hub.call(main, "fake", "测试", "t", str(tmp_path), write=write, grant_write=write, effort=effort)
+            res = await hub.result(r["call_id"], wait_sec=20)
+            assert res["effort"] == expected
+            assert res["effort_source"] == ("requested" if effort else "default")
+    asyncio.run(go())

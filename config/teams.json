@@ -1,0 +1,90 @@
+{
+  "build_review": {
+    "title": "实现与审查",
+    "roles": [
+      {
+        "name": "build",
+        "platform": "codex",
+        "responsibility": "实现并测试",
+        "task": "实现以下目标并运行相关测试，汇报改动和验证结果。\n{goal}",
+        "write": true
+      },
+      {
+        "name": "review",
+        "platform": "claude",
+        "responsibility": "独立审查实现及测试",
+        "task": "对照目标检查实现、回归风险和测试证据。\n{goal}",
+        "review_of": "build"
+      }
+    ]
+  },
+  "research_build_review": {
+    "title": "调研、实现、审查与总结",
+    "roles": [
+      {
+        "name": "research",
+        "platform": "codex-deepseek",
+        "responsibility": "调研现状和实现方案",
+        "task": "只读调研，列出相关入口、方案和风险。\n{goal}"
+      },
+      {
+        "name": "build",
+        "platform": "codex",
+        "responsibility": "实现并测试",
+        "task": "实现以下目标并运行相关测试，汇报改动和验证结果。\n{goal}",
+        "write": true,
+        "depends_on": [
+          "research"
+        ]
+      },
+      {
+        "name": "review",
+        "platform": "claude",
+        "responsibility": "独立审查实现及测试",
+        "task": "对照目标检查实现、回归风险和测试证据。\n{goal}",
+        "review_of": "build"
+      },
+      {
+        "name": "summary",
+        "platform": "codex-deepseek",
+        "responsibility": "汇总项目结论",
+        "task": "只读汇总调研、改动、验证结果和遗留问题。\n{goal}",
+        "depends_on": [
+          "research",
+          "build",
+          "review"
+        ]
+      }
+    ]
+  },
+  "codex_squad": {
+    "title": "Codex 小队",
+    "roles": [
+      {
+        "name": "build",
+        "platform": "codex",
+        "responsibility": "组织小组实现并验证目标",
+        "task": "协调代码定位、实现、测试和审查，给各成员划分独立文件范围，最后汇总结论。\n{goal}",
+        "write": true,
+        "team": [
+          {
+            "name": "code_mapper",
+            "responsibility": "只读定位代码和影响范围"
+          },
+          {
+            "name": "implementer",
+            "responsibility": "实现功能，负责生产代码"
+          },
+          {
+            "name": "tester",
+            "responsibility": "编写并运行测试，负责测试文件"
+          },
+          {
+            "name": "reviewer",
+            "responsibility": "只读审查实现和测试"
+          }
+        ]
+      }
+    ]
+  }
+}
