@@ -329,6 +329,22 @@ def _event(line) -> dict:
         return {}
 
 
+def _codex_tokens(usage, *, rollout=False) -> int | None:
+    """与 codex exec 的 tokens used 一致，扣除缓存命中的输入。"""
+    if not isinstance(usage, dict):
+        return None
+    total = usage.get("total_tokens")
+    if not rollout:
+        parts = [usage.get(k) for k in ("input_tokens", "output_tokens")]
+        counts = [n for n in parts if isinstance(n, int)]
+        if counts:
+            total = sum(counts)
+    if not isinstance(total, int):
+        return None
+    cached = usage.get("cached_input_tokens")
+    return max(0, total - (cached if isinstance(cached, int) else 0))
+
+
 class Rollout:
     """只读新增的完整行。子会话会带上父历史，身份只认第一条元数据。"""
 
@@ -380,8 +396,9 @@ class Rollout:
             if event == "token_count":
                 info = data.get("info")
                 usage = info.get("total_token_usage") if isinstance(info, dict) else None
-                if isinstance(usage, dict) and isinstance(usage.get("total_tokens"), int):
-                    self.info["tokens"] = usage["total_tokens"]
+                tokens = _codex_tokens(usage, rollout=True)
+                if tokens is not None:
+                    self.info["tokens"] = tokens
             elif event == "task_complete":
                 self.info.update(status="done", summary=data.get("last_agent_message") or "")
             elif event in ("turn_aborted", "task_failed", "turn_failed", "error"):
@@ -450,7 +467,7 @@ def _stream_team(proc, prompt, timeout, home, resume, on_event, known):
                     model = event.get("model") or model
                     effort = event.get("effort") or event.get("reasoning_effort") or effort
                 if kind == "turn.completed":
-                    usage = _sum_usage(event.get("usage"))
+                    usage = _codex_tokens(event.get("usage"))
                 item = event.get("item")
                 if kind != "item.completed" or not isinstance(item, dict):
                     continue

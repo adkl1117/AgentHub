@@ -28,6 +28,9 @@ def test_rollout_parent_history(tmp_path, start):
     r.consume(dict(type="turn_context", ordinal=5, payload=dict(model="child")))
     r.consume(dict(type="event_msg", ordinal=6, payload=msg))
     assert r.info["model"] == "child" and r.info["tokens"] == 43
+    msg["info"]["total_token_usage"]["cached_input_tokens"] = 44
+    r.consume(dict(type="event_msg", ordinal=7, payload=msg))
+    assert r.info["tokens"] == 0
 
 FAKE = r"""
 import json, os, sys, time
@@ -57,14 +60,15 @@ record("session_meta", agent_role="audit", id="child")
 record("session_meta", agent_role="parent", id="leader")
 record("turn_context", model="parent")
 record("turn_context", model="real", effort="medium")
-record("event_msg", type="token_count", info={"total_token_usage":{"total_tokens": 25 if resume else 20}})
+record("event_msg", type="token_count", info={"total_token_usage":{
+    "total_tokens": 85 if resume else 70, "cached_input_tokens": 60 if resume else 50}})
 ids = ["child", "missing"] if "partial" in prompt else ["child"]
 emit("item.completed", item=dict(type="collab_tool_call", tool="spawn_agent", receiver_thread_ids=ids))
 if "mainlog" in prompt:
     with (root / "rollout-date-leader.jsonl").open("w", encoding="utf8") as f:
         print(json.dumps(dict(type="turn_context", payload=dict(model="leader-model", effort="high"))), file=f)
         print(json.dumps(dict(type="event_msg", payload=dict(type="token_count",
-              info={"total_token_usage":{"total_tokens": 127}}))), file=f, end="")
+              info={"total_token_usage":{"total_tokens": 199548, "cached_input_tokens": 173542}}))), file=f, end="")
 if "hang" in prompt:
     time.sleep(60)
 if "fail" in prompt:
@@ -74,7 +78,7 @@ if "pause" in prompt:
     while not Path("release").exists():
         time.sleep(.05)
 emit("item.completed", item=dict(type="agent_message", text="fallback"))
-emit("turn.completed", usage=dict(input_tokens=150 if resume else 90, output_tokens=10))
+emit("turn.completed", usage=dict(input_tokens=210 if resume else 150, cached_input_tokens=60, output_tokens=10))
 if resume:
     Path(args[args.index("--output-last-message")+1]).write_text("final", encoding="utf8")
 """
@@ -122,6 +126,7 @@ def test_live_resume(squad, hub, tmp_path):
         live = await wait_member(hub, cid, "done")
         assert live["status"] == "running"
         a, b = live["team"]
+        assert a["tokens"] == 20
         assert b["status"] == "not_spawned"
         assert a["model"] == "real" and a["effort"] == "medium" and a["summary"] == "好"*200
         assert hub.store.agent(a["agent_id"])["parent_id"] == r["sub_agent_id"]
@@ -136,7 +141,7 @@ def test_live_resume(squad, hub, tmp_path):
             if cid not in hub.running_cli:
                 break
             await asyncio.sleep(.05)
-        assert hub.store.call(cid)["tokens"] == 120
+        assert hub.store.call(cid)["tokens"] == (150 - 60 + 10) + 20
         assert (await hub.continue_call(squad, cid, "继续"))["mode"] == "resume"
         fin = await hub.result(cid, 15)
         assert fin["status"] == "done" and fin["tokens"] == 185, fin
@@ -192,6 +197,8 @@ def test_main_rollout(squad, hub, tmp_path):
     async def go():
         r = await hub.call(squad, "codex", "组长", "mainlog", str(tmp_path), team=TEAM)
         res = await hub.result(r["call_id"], 10)
-        assert res["tokens"] == 147 and res["model"] == "leader-model" and res["effort"] == "high"
+        assert res["team"][0]["tokens"] == 20
+        assert res["tokens"] == 26006 + 20
+        assert res["model"] == "leader-model" and res["effort"] == "high"
         assert res["output"] == "fallback"
     asyncio.run(go())
