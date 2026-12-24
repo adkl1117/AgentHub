@@ -1796,6 +1796,10 @@ def build_server(hub: Hub) -> MCPServer:
     return mcp
 
 
+_DRAIN_LIMIT = 1024 * 1024
+_DRAIN_TIMEOUT = 1.0
+
+
 def build_app(hub: Hub):
     mcp = build_server(hub)
     # 无状态模式：服务重启后，旧客户端带着过期的 Mcp-Session-Id 也不会 404
@@ -1819,7 +1823,36 @@ def build_app(hub: Hub):
                 return
         await app(scope, receive, send)
 
-    return guarded
+    async def outer(scope, receive, send):
+        if scope["type"] != "http":
+            return await guarded(scope, receive, send)
+        finished = False
+
+        async def tracked_receive():
+            nonlocal finished
+            msg = await receive()
+            if msg["type"] == "http.disconnect" or not msg.get("more_body", False):
+                finished = True
+            return msg
+
+        async def drain():
+            remaining = _DRAIN_LIMIT
+            while remaining > 0 and not finished:
+                msg = await tracked_receive()
+                remaining -= len(msg.get("body", b""))
+
+        async def respond(msg):
+            # 提前拒绝时先读完正文，避免 Windows 在关连接后收到迟到的正文而重置连接。
+            if msg["type"] == "http.response.start" and msg["status"] >= 400 and not finished:
+                try:
+                    await asyncio.wait_for(drain(), _DRAIN_TIMEOUT)
+                except asyncio.TimeoutError:
+                    pass
+            await send(msg)
+
+        await guarded(scope, tracked_receive, respond)
+
+    return outer
 
 
 def main() -> None:
