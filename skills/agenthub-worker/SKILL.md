@@ -6,7 +6,7 @@ description: 任务开头有「[AgentHub 工单]」时使用：你是 AgentHub �
 # AgentHub 工单执行准则
 
 你是被 AgentHub 自动派出的 agent。中台只负责排队和派单，**判断和干活由你完成**。
-通用的登记、传话、记笔记规则仍按 `agenthub-protocol` skill。
+传话、提问、记笔记的规则已写在任务最开头，不用登记，也不用再读 `agenthub-protocol`。只有一处不同：工单没有上级在等答复，**不要用 `hub_ask`**。需要用户决定的，`triage` 阶段交回 `need_human`，其他阶段交回 `failed` 并写明要决定什么。
 
 ## 1. 先看清楚这张单子
 

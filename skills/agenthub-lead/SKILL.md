@@ -22,11 +22,7 @@ description: 以 AgentHub 名义启动或推进一个项目时使用（用户说
 3. 用户只给了少量信息时，先读仓库（README、目录、相关文件）补背景；真正影响结果的问题**攒成一条**问用户，其余自己定并写进计划。
 4. 在 `.agenthub/notes/<agent_id>.md` 写计划：目标、拆分出的任务（每个任务一行：目标 / 文件范围 / 完成标准）、依赖顺序。
 
-选择派法（角色名单的写法见 `agenthub-project` skill）：
-
-- 一个任务一个 Codex：照下面第 2 节派，由你逐个审核。这是默认做法。
-- 一个任务里有几份能并行的读代码、测试或审查工作：在 `hub_call` 里加 `team`，让 Codex 自己派多个子 agent。
-- 角色固定、依赖清楚、要换平台互审：用 `hub_project_start` 交给 AgentHub 推进。你仍要做第 3 节的审核，项目里的审查角色不能代替你。
+选择派法：按 `agenthub-project` 第 1 节的拆分流程定，默认一个任务一个 Codex，几个相关的小任务或问题合成一个任务派。流程走到要拆时，按它给的方式派：几个独立 `hub_call`、Codex 小队（`hub_call` 加 `team`），或合作项目（`hub_project_start`）。用合作项目时你仍要做第 3 节的审核，项目里的审查角色不能代替你。
 
 拆分原则：每个任务一个 Codex 能在 10~30 分钟内做完的边界；能并行的任务 `write_paths` 不重叠；有依赖的按顺序派。
 
@@ -99,7 +95,8 @@ hub_call(caller_id, platform="codex", responsibility="<一句话>",
 只有第 3 节的范围检查没问题才返工或重派；越界或查不清的，停下等用户决定。
 
 - Codex 的调用还能续（同一 call 处于 `waiting_for_parent`）就 `hub_continue(caller_id, call_id, 意见)`。
-- 已经 `done`/`failed` 的：新开 `hub_call` 重派，task 开头写"上一轮 <call_id> 审核不通过，意见：…"，范围不变，附上次改动文件列表。
+- 已经 `done` 的：`hub_call` 加 `resume_call_id=<上一轮 call_id>`，`write`、`write_paths`、`model`、`effort` 和上一轮保持一致，`task` 只写审核意见和验证命令。子 agent 还记得上一轮，只需重读改动过的部分，省掉重新熟悉代码的开销。复审同一份东西也这样接着原审查者做，`task` 里要求它重新读当前改动，别凭记忆下结论。
+- 接不上（返回 `error`，例如隔太久、范围变了），或上一轮是 `failed`/`timeout`：新开 `hub_call` 重派，task 开头写"上一轮 <call_id> 审核不通过，意见：…"，范围不变，附上次改动文件列表。
 - **同一任务最多返工 1 次。** 第二次还不过：停下，把问题、两轮意见和现状汇报给用户，让用户决定（换方案 / 换平台 / 你来改）。
 - `failed`/`timeout`：先看 summary 和 output_path，缩小任务后重派一次，也算这 1 次。
 

@@ -107,7 +107,7 @@ def test_validation(squad, hub, tmp_path):
     assert "不支持" in asyncio.run(hub.call(squad, "fake", "r", "t", str(tmp_path), team=TEAM))["error"]
     assert len(hub.store.agents(False)) == 1
     cmd, _ = build_command(hub.specs["codex"], "p", False, "o")
-    assert "--json" not in cmd and not any("agents." in a for a in cmd)
+    assert "--json" not in cmd and [a for a in cmd if "agents." in a] == ["agents.enabled=false"]
 
 
 async def wait_member(hub, cid, status):

@@ -185,7 +185,7 @@ def test_runner_session_and_resume_command(tmp_path):
     cx = {"session_from": r"regex:session id:\s*([0-9a-f-]{8,})",
           "cmd": ["codex", "exec", "-"], "readonly_args": ["--sandbox", "read-only"], "tail": ["-"],
           "resume_cmd": ["codex", "exec", "resume", "{session_id}", "--output-last-message", "{outfile}"]}
-    assert parse_session(cx, "hi", "session id: 1234abcd-00\nfoo\nsession id: 9999aaaa-11") == "9999aaaa-11"
+    assert parse_session(cx, "hi", "session id: 1234abcd-00\nfoo\nsession id: 9999aaaa-11") == "1234abcd-00"
     assert can_resume(cx) and not can_resume({"cmd": ["x"]})
     cmd, stdin = build_command(cx, "继续", False, "/tmp/o", "9999aaaa-11")
     assert [Path_ for Path_ in cmd[1:]] == ["exec", "resume", "9999aaaa-11", "--output-last-message",

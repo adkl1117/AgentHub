@@ -1,6 +1,6 @@
 ---
 name: agenthub-protocol
-description: 通过 AgentHub（MCP 工具 hub_*）和其他 coding agent（Claude Code、Codex、DeepSeek、Antigravity）协作时使用：如何登记、派活、传话、汇报和做记录，并尽量少花 token。
+description: 通过 AgentHub（MCP 工具 hub_*）和其他 coding agent（Claude Code、Codex、DeepSeek、Antigravity）协作时使用：如何登记、派活、传话、汇报和做记录，并尽量少花 token。给主 agent 用；由 AgentHub 派出的子 agent 按任务开头的规则做，不用读。
 ---
 
 # AgentHub 沟通准则
@@ -11,7 +11,7 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 ## 1. 角色
 
 - **主 agent**：直接和用户对话的那个。负责目标、拆分任务、派活、合并结果，最后向用户汇报。
-- **子 agent**：由 `hub_call` 启动，只做一件有边界的事，做完就结束。
+- **子 agent**：由 `hub_call` 启动，只做一件有边界的事，做完就结束。要守的规则 AgentHub 已写在任务开头，不用再读本文件，任务里也不要叫它读。
   任务开头的 `[AgentHub]` 行会给出你的 `agent_id` 和上级 id。
 - 子 agent 原则上自己完成，不再往下派活。确实需要时可以再派一层，平台最多允许 2 层。
 - **小队成员**：Codex 组长按角色名单在内部派出的子 agent。由 AgentHub 自动登记，自己不调用 `hub_*`，结论直接交给组长。
@@ -79,6 +79,8 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 ## 5. 省 token 的规则
 
 - **只发结论，不发过程。** 推理、尝试和日志写进自己的记录文件，消息里只给路径。
+- **能合就合。** 每新开一个 agent，光是固定说明就要重新付一遍，还要重读同样的文件。几个相关的小问题合成一个 `hub_call`，不要一题派一个；什么时候值得拆，看 `agenthub-project` 第 1 节。
+- **返工和复审接着原会话。** 同一件事的下一轮在 `hub_call` 里传 `resume_call_id=<上一轮的 call_id>`，子 agent 记得上一轮，`task` 只写新要求。条件见 `agenthub-lead` 第 4 节。
 - **引用，不粘贴。** 代码、日志、长文档一律用 `路径:行号` 指过去。单条消息不超过 2000 字，超了平台会拒收。
 - **攒着问。** 把问题合在一条消息里，不要一个问题发一条。
 - **在自然节点查信箱。** 只在一个阶段结束时调用 `hub_inbox`，不要每一步都查。`hub_status` 返回的 `inbox` 数字为 0 时就不用查。

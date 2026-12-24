@@ -54,6 +54,7 @@ def test_interrupted_then_late_done(tmp_path, specs):
     main = a.register("claude", "主控")["agent_id"]
     sub = a.store.register("fake", "干活", role="sub", parent_id=main, status="working")
     cid = a.store.start_call(main, sub["id"], "fake", "干活")
+    a.store.update_call(cid, session_id="unfinished")
     b = new_hub(tmp_path, specs)
     c = b.store.call(cid)
     assert c["status"] == "interrupted" and "服务重启" in c["summary"]
@@ -65,6 +66,7 @@ def test_interrupted_then_late_done(tmp_path, specs):
     assert b.done(sub["id"], "迟到的结论：已完成") == {"ok": True}
     c = b.store.call(cid)
     assert c["status"] == "done" and c["summary"] == "迟到的结论：已完成"
+    assert c["session_id"] is None
     r = asyncio.run(b.result(cid))
     assert r["status"] == "done" and r["output"] == "迟到的结论：已完成"
     assert "迟到的结论" in open(r["output_path"], encoding="utf-8").read()

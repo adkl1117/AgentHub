@@ -91,10 +91,14 @@ def _validate(hub, cwd, roles):
     return graph
 
 
-def _prompt(project, r, roles):
+def _prompt(project, r, roles, resume=False):
+    if resume and not r["review_of"]:
+        return "审查意见：\n" + r["feedback"] + "\n按原任务要求修改，重跑原来的验证。"
     goal = project["goal"]
     task = r["task"].replace("{goal}", goal)
     lines = [task] if "{goal}" in r["task"] else [f"项目目标：{goal}", task]
+    if resume:
+        lines = ["请重新读当前改动，逐条核对上一轮问题，并检查有没有新问题。"]
     for name in r["depends_on"]:
         dep = roles[name]
         lines.append(f"上游 {name}：{dep['summary']}\noutput_path：{dep['output_path']}")
@@ -165,6 +169,7 @@ class Projects:
             return {"error": "未知项目"}
         roles = self._roles(p["project_id"])
         for r in roles.values():
+            r.pop("resume_call_id", None)
             r["team"] = r.pop("members", []) or r["team"]
             for key in ("model", "effort"):
                 r[key] = r.pop("actual_" + key, "") or r[key]
@@ -279,24 +284,32 @@ class Projects:
                 self._save(pid, r, "blocked")
         for r in roles.values():
             if r["status"] == "pending" and all(roles[d]["status"] == "done" for d in r["depends_on"]):
+                resume = r.pop("resume_call_id", "")
+                short = _prompt(p, r, roles, resume=True) if resume else ""
                 r.update(attempts=r["attempts"] + 1, call_id="", sub_agent_id="", members=[],
-                         actual_model="", actual_effort="", tokens=0, write_decision="", verdict="",
+                         actual_model="", actual_effort="", tokens=r.get("tokens") or 0, write_decision="", verdict="",
                          summary="", output_path="", question="")
                 self._save(pid, r, "running")
-                self.tasks[pid, r["name"]] = asyncio.create_task(self._run(p, r, _prompt(p, r, roles)))
+                self.tasks[pid, r["name"]] = asyncio.create_task(
+                    self._run(p, r, _prompt(p, r, roles), resume, short))
         states = {r["status"] for r in roles.values()}
         if not states & ACTIVE:
             status = "need_human" if "need_human" in states else "done" if states == {"done"} else "failed"
             self._finish(pid, status, roles)
 
-    async def _run(self, p, r, prompt):
+    async def _run(self, p, r, prompt, resume, short):
         pid, name = p["project_id"], r["name"]
         try:
             kwargs = {k: r[k] for k in ("platform", "responsibility", "write", "write_paths",
                                          "timeout_min", "model", "effort")}
             if r["team"]:
                 kwargs["team"] = r["team"]
-            call = await self.hub.call(caller_id=p["caller_id"], cwd=p["cwd"], task=prompt, **kwargs)
+            kwargs.update(caller_id=p["caller_id"], cwd=p["cwd"])
+            if resume:
+                call = await self.hub.call(task=short, resume_call_id=resume, **kwargs)
+            # 只有派活前被拒绝才退回完整任务，启动后的失败交给人工重试。
+            if not resume or "error" in call:
+                call = await self.hub.call(task=prompt, **kwargs)
             if "error" in call:
                 r["summary"] = call["error"]
                 self._save(pid, r, "failed")
@@ -315,12 +328,15 @@ class Projects:
         self._advance(pid)
 
     async def _wait(self, pid, r):
+        previous = r["tokens"]  # result 是本轮总量，轮询时不能重复累加。
         while True:
             result = await self.hub.result(r["call_id"], wait_sec=50)
             status = result.get("status", "failed")
             if "team" in result:
                 r["members"] = result["team"]
-            for key in ("model", "effort", "tokens", "write_decision"):
+            if result.get("tokens") is not None:
+                r["tokens"] = previous + result["tokens"]
+            for key in ("model", "effort", "write_decision"):
                 if key in result:
                     r["actual_" + key if key in ("model", "effort") else key] = result[key]
             question = result.get("question", "")
@@ -352,6 +368,9 @@ class Projects:
             target = self._roles(pid)[r["review_of"]]
             if verdict == "changes" and not target["reworks"]:
                 target.update(reworks=1, feedback=f"{r['summary']}\noutput_path：{r['output_path']}")
+                for role in (target, r):
+                    if not role["team"]:
+                        role["resume_call_id"] = role["call_id"]
                 self._save(pid, target, "pending")
                 self._save(pid, r, "pending")
                 return
@@ -384,6 +403,7 @@ class Projects:
             return {"error": "用户意见必须为字符串"}
         roles = self._roles(project_id)
         for r in roles.values():
+            r.pop("resume_call_id", None)
             if r["status"] == "need_human" and r["review_of"] and note.strip():
                 target = roles[r["review_of"]]
                 target.update(reworks=1, feedback=f"{r['summary']}\noutput_path：{r['output_path']}\n用户意见：{note}")

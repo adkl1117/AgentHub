@@ -137,7 +137,10 @@ CALL_MIGRATIONS = {
     "team": "TEXT",
     "question": "TEXT",       # 子 agent 向上级提的问题（waiting_for_parent 时有值）
     "asked_at": "REAL",       # 提问时间，用来判断上级是否太久没答复
+    "resumed_from": "TEXT",   # 跨调用续跑来源，CLI 换了 id 也不能从此处分叉
     "session_id": "TEXT",     # 命令行子 agent 的会话 id，用来 resume 续跑
+    "session_tokens": "INTEGER",  # 本会话最近一次有效的累计用量
+    "session_tokens_base": "INTEGER NOT NULL DEFAULT 0",  # 本次调用开始前的会话用量
     "cwd": "TEXT",            # 续跑要用的工作目录和写权限（不依赖内存里的任务正文）
     "write_flag": "INTEGER",
     "write_decision": "TEXT", # 写权限审批结果：allow|readonly|deny|timeout
@@ -383,12 +386,22 @@ class Store:
                ORDER BY m.id DESC LIMIT ?""", (limit,))
 
     # ---- calls ----
+    def session_available(self, c: dict) -> bool:
+        # rowid 按登记顺序排列，同一时刻登记也能区分先后。
+        return not self._one("""SELECT 1 FROM calls WHERE resumed_from=? OR
+            (session_id=? AND (status IN ('running','waiting_for_parent')
+             OR rowid > (SELECT rowid FROM calls WHERE id=?))) LIMIT 1""",
+            (c["id"], c["session_id"], c["id"]))
+
     def start_call(self, caller_id: str, callee_id: str, platform: str,
-                   responsibility: str) -> str:
+                   responsibility: str, resume: dict | None = None) -> str:
         cid = new_id("call")
+        old = resume or {}
         self._x("""INSERT INTO calls(id, caller_id, callee_id, platform, responsibility, status,
-                                     started_at) VALUES(?,?,?,?,?, 'running', ?)""",
-                (cid, caller_id, callee_id, platform, responsibility, time.time()))
+                                     started_at, resumed_from, session_id, session_tokens_base, session_tokens)
+                   VALUES(?,?,?,?,?, 'running', ?,?,?,?,?)""",
+                (cid, caller_id, callee_id, platform, responsibility, time.time(), old.get("id"),
+                 old.get("session_id"), old.get("session_tokens") or 0, old.get("session_tokens")))
         self.log_comm(caller_id, callee_id, "call", call_id=cid)
         return cid
 
@@ -407,7 +420,7 @@ class Store:
     CALL_FIELDS = {"status", "question", "asked_at", "session_id", "cwd", "write_flag", "timeout_s", "write_decision",
                    "write_paths", "scope_violations", "scope_check", "scope_report",
                    "model", "model_req", "effort", "effort_source", "model_source", "encoding_issues",
-                   "output", "tokens", "tokens_source", "team"}
+                   "output", "tokens", "tokens_source", "team", "session_tokens", "session_tokens_base", "resumed_from"}
 
     def update_call(self, call_id: str, **f: Any) -> None:
         bad = set(f) - self.CALL_FIELDS
