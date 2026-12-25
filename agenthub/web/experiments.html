@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自动化实验</title>
+<style>
+:root { color-scheme:light; --bg:#f3f7fd; --panel:#fff; --ink:#0e2340; --muted:#516782;
+  --line:#dbe5f1; --link:#1760b8; --ok:#19714b; --bad:#b43229; }
+@media (prefers-color-scheme:dark) {
+  :root { color-scheme:dark; --bg:#0b1220; --panel:#121b2c; --ink:#e6eefa; --muted:#a3b4cc;
+    --line:#293952; --link:#8fbffc; --ok:#64d6a5; --bad:#ff9a94; }
+}
+* { box-sizing:border-box; min-width:0; }
+[hidden] { display:none !important; }
+body { margin:0; color:var(--ink); background:var(--bg); font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+main { max-width:1420px; margin:auto; padding:16px 26px; overflow-wrap:anywhere; }
+header, .row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+h1,h2,p,figure,fieldset { margin:0; }
+h1 { margin-right:auto; font-size:18px; } h2 { font-size:15px; }
+a { color:var(--link); text-underline-offset:3px; }
+button, select, input { font:inherit; border:1px solid var(--line); padding:7px 10px; border-radius:7px;
+  color:var(--ink); background:var(--panel); }
+input, select { width:100%; }
+button, summary { cursor:pointer; }
+button:hover:not(:disabled) { border-color:var(--link); }
+button:disabled { opacity:.53; cursor:default; }
+button.primary { color:var(--panel); background:var(--ink); border-color:var(--ink); }
+.columns { display:grid; grid-template-columns:minmax(342px,35%) minmax(0,1fr); gap:16px; align-items:start; }
+section { margin-top:14px; padding:16px; border:1px solid var(--line); background:var(--panel); border-radius:12px; }
+fieldset, label, .grid, .stats, #xp-params, details[open] .grid { display:grid; gap:10px; }
+fieldset { padding:0; border:0; }
+label, summary { gap:4px; font-size:13px; }
+.grid { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end; }
+.stats, .three { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.stats > div { background:var(--bg); padding:10px; border-radius:8px; }
+.stats b { display:block; font-size:18px; font-variant-numeric:tabular-nums; }
+.sub, small, figcaption, td small { color:var(--muted); font-size:12px; }
+.ok { color:var(--ok); } .bad { color:var(--bad); }
+.sub, small, code { display:block; }
+section > * + *, #xp-result > * + *, details[open] .grid, [role=status]:not(:empty) { margin-top:10px; }
+.scroll { overflow:auto; max-height:430px; }
+table { width:100%; border-collapse:collapse; text-align:right; font-size:13px; font-variant-numeric:tabular-nums; }
+th,td { white-space:nowrap; padding:7px; border-bottom:1px solid var(--line); }
+th { background:var(--bg); position:sticky; top:0; font-size:12px; }
+td:first-child, th:first-child { text-align:left; }
+td small { white-space:normal; max-width:260px; overflow-wrap:anywhere; }
+tr.best { background:var(--bg); font-weight:600; }
+svg { width:100%; display:block; max-height:300px; }
+svg text { fill:var(--muted); font:12px Consolas,monospace; }
+code { font:12px Consolas,monospace; }
+@media (max-width:880px) { .columns { display:block; } main,section { padding:12px; } }
+@media (max-width:440px) { .stats { grid-template-columns:1fr; } .stats > div { padding:6px 10px; } }
+</style>
+</head>
+<body>
+<main translate="no">
+  <header>
+    <h1 data-en="Experiments">自动化实验</h1>
+    <a href="/engineering" id="xp-back" data-en="Engineering">工程计算</a>
+    <button id="xp-refresh" data-en="Refresh">刷新</button>
+    <button id="xp-lang" data-lang-btn>English</button>
+  </header>
+  <div id="xp-error" class="bad" role="status"></div>
+  <div class="columns">
+    <section>
+      <h2 data-en="New experiment">新建实验</h2>
+      <form id="xp-form">
+        <fieldset id="xp-fields">
+          <label><span data-en="Registered case">已注册工程</span><select id="xp-case" required></select></label>
+          <small id="xp-info"></small>
+          <label><span data-en="Project name">项目名称</span><input id="xp-project" required maxlength="80"></label>
+          <label><span data-en="Metric">目标指标</span><select id="xp-metric" required></select></label>
+          <h2 data-en="Parameter grid">参数网格</h2>
+          <small data-en="Enter comma-separated values on the right. Leave blank for a fixed input. Up to 32 combinations.">右侧用逗号分隔扫描值，留空沿用左侧固定值。最多 32 组。</small>
+          <div id="xp-params"></div>
+          <small id="xp-count"></small>
+          <h2 data-en="Verification and selection">验收与选优</h2>
+          <label><span data-en="Reference">独立参考值</span>
+            <select id="xp-reference">
+              <option value="analytic" data-en="Built-in analytic solution">内置解析解</option>
+              <option value="constant" data-en="Constant">固定数值</option>
+              <option value="formula" data-en="Formula">自定义公式</option>
+              <option value="none" data-en="No reference">仅扫描</option>
+            </select>
+          </label>
+          <label id="xp-number-box" hidden><span data-en="Reference value">参考数值</span><input id="xp-constant" type="number" step="any" value="0" required></label>
+          <label id="xp-formula-box" hidden><span data-en="Formula using parameter names">公式（使用参数名）</span><input id="xp-formula" maxlength="256" required></label>
+          <div class="grid" id="xp-tolerance">
+            <label><span data-en="Relative tolerance">相对容限</span><input id="xp-rtol" type="number" step="any" min="0" value="0.01" required></label>
+            <label><span data-en="Absolute tolerance">绝对容限</span><input id="xp-atol" type="number" step="any" min="0" value="0" required></label>
+          </div>
+          <div class="grid" id="xp-order-box">
+            <label><span data-en="Convergence axis">收敛轴</span><select id="xp-convergence"></select></label>
+            <label><span data-en="Refinement direction">加密方向</span>
+              <select id="xp-direction">
+                <option value="refine" data-en="Increasing count">网格数增加</option>
+                <option value="shrink" data-en="Decreasing size">网格尺寸减小</option>
+              </select>
+            </label>
+          </div>
+          <label><span data-en="Objective">优化目标</span>
+            <select id="xp-objective">
+              <option id="xp-target" value="error" data-en="Minimum absolute error">绝对误差最小</option>
+              <option value="min" data-en="Minimum metric">指标最小</option>
+              <option value="max" data-en="Maximum metric">指标最大</option>
+            </select>
+          </label>
+          <small data-en="Finite grid search over accepted candidates, or completed candidates when no reference is set.">仅在有限网格内选优。有参考值时只考虑验收通过的组合，仅扫描时考虑成功完成的组合。</small>
+          <details>
+            <summary data-en="Resources and retries">资源与重试</summary>
+            <div class="grid">
+              <label><span data-en="Threads">线程数</span><input id="xp-threads" type="number" min="1" max="4" value="1" required></label>
+              <label><span data-en="Timeout (s)">超时（秒）</span><input id="xp-timeout" type="number" min="1" max="3600" value="120" required></label>
+              <label><span data-en="Priority">优先级</span><input id="xp-priority" type="number" min="1" max="9" value="5" required></label>
+              <label><span data-en="Retries">重试次数</span><input id="xp-retries" type="number" min="0" max="2" value="0" required></label>
+            </div>
+          </details>
+          <button type="submit" class="primary" id="xp-submit" disabled data-en="Run experiment">提交实验</button>
+        </fieldset>
+      </form>
+      <div id="xp-notice" role="status"></div>
+    </section>
+    <div>
+      <section>
+        <h2 data-en="Experiment results">实验结果</h2>
+        <label><span class="sub" data-en="Recent experiments">最近实验</span><select id="xp-history"></select></label>
+        <div id="xp-detail-error" class="bad" role="status"></div>
+        <p id="xp-empty" class="sub" data-en="Submit a grid to compare the results.">提交一组实验后，在这里对比结果。</p>
+        <div id="xp-result" hidden>
+          <div id="xp-description"></div>
+          <div class="sub" id="xp-criterion"></div>
+          <div class="stats">
+            <div><small id="xp-progress-label"></small><b id="xp-progress"></b></div>
+            <div><small data-en="Best candidate">最佳组合</small><b id="xp-best"></b></div>
+            <div><small data-en="Final observed order">末两点收敛阶</small><b id="xp-order"></b></div>
+          </div>
+          <div class="row"><small id="xp-choice"></small></div>
+          <figure>
+            <div id="xp-plot"></div>
+            <figcaption id="xp-legend"></figcaption>
+          </figure>
+          <div class="scroll" tabindex="0">
+            <table>
+              <thead><tr>
+                <th data-en="Case / attempt">组合 / 次数</th><th data-en="Inputs">扫描值</th><th data-en="Status">状态</th>
+                <th data-en="Value">指标值</th><th data-en="Reference">参考值</th><th data-en="Abs. error">绝对误差</th>
+                <th data-en="Rel. error">相对误差</th><th data-en="Order">收敛阶</th><th data-en="Check">验收</th>
+              </tr></thead>
+              <tbody id="xp-rows"></tbody>
+            </table>
+          </div>
+          <div id="xp-failures" class="bad"></div>
+          <small data-en="Local report">本机报告</small><code id="xp-report"></code>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="/static/i18n.js"></script>
+<script>
+"use strict";
+const xp = key => document.getElementById("xp-"+key);
+const t = (zh,en) => I18N.lang==="en" ? en : zh;
+if (I18N.lang==="en") {
+  document.title="Experiments";
+  document.querySelectorAll("[data-en]").forEach(node=>{node.textContent=node.dataset.en;});
+}
+if (new URLSearchParams(location.search).has("embed")) {
+  xp("lang").hidden=true;
+  xp("back").href="/engineering?embed=1";
+}
+const statusNames=new Map([
+  ["running",t("运行中","Running")],["done",t("已完成","Done")],["queued",t("排队","Queued")],
+  ["failed",t("失败","Failed")],["cancelled",t("已取消","Cancelled")],["timeout",t("超时","Timeout")],
+  ["interrupted",t("中断","Interrupted")],["cancelling",t("取消中","Cancelling")],
+]);
+const statusText=s=>statusNames.get(s) || s;
+const fmt=(x,n=7)=>Number.isFinite(x)?String(Number(x.toPrecision(n))):"—";
+const title=(key,spec)=>[spec.label || key,spec.unit].filter(Boolean).join(" · ");
+function el(tag, value="", style="") {
+  const node=document.createElement(tag);
+  node.textContent=String(value);
+  node.className=style;
+  return node;
+}
+function option(value,label=value) {
+  const item=el("option",label);
+  item.value=value;
+  return item;
+}
+async function request(url,body) {
+  const res=await fetch(url,body===undefined ? {cache:"no-store"} : {
+    method:"POST",headers:{"X-AgentHub":"1","Content-Type":"application/json"},body:JSON.stringify(body)
+  });
+  const data=await res.json();
+  if (!res.ok || data.error) throw Error(data.error || t("请求失败","Request failed"));
+  return data;
+}
+const endpoint="/api/experiments";
+let cases={}, selected="", revision=0, details=0, loading=false, posting=false, active=false;
+const controls=new Map();
+function referenceMode() {
+  const mode=xp("reference").value;
+  for (const [box,key,value] of [["number-box","constant","constant"],["formula-box","formula","formula"]]) {
+    xp(box).hidden=xp(key).disabled=mode!==value;
+  }
+  const scan=mode==="none";
+  xp("tolerance").hidden=xp("order-box").hidden=scan;
+  xp("rtol").disabled=xp("atol").disabled=xp("target").disabled=scan;
+  if (scan && xp("objective").value==="error") xp("objective").value="min";
+  xp("direction").disabled=scan || !xp("convergence").value;
+}
+function values(control) {
+  if (!control.axis?.value.trim()) return [];
+  const parts=control.axis.value.split(/[,，]/).map(s=>s.trim());
+  if (parts.some(s=>!s || !Number.isFinite(Number(s)) || (control.spec.type==="integer" && !Number.isSafeInteger(Number(s)))
+      || Number(s)<control.spec.min || Number(s)>control.spec.max)) {
+    throw Error(control.key+t(" 的扫描值超出范围或格式有误"," has invalid or out-of-range values"));
+  }
+  return parts.map(Number);
+}
+function countGrid() {
+  const count=xp("count");
+  let total=0;
+  try {
+    for (const item of controls.values()) {
+      const a=values(item);
+      if (a.length) total=(total||1)*a.length;
+    }
+    count.textContent=t("组合数 ","Combinations ")+total+" / 32";
+  } catch (e) { count.textContent=e.message; total=0; }
+  count.className=total>32 || !total?"bad":"";
+  xp("submit").disabled=!cases[xp("case").value]?.available || !total || total>32;
+  return total;
+}
+function addField(key,spec,seed) {
+  const row=el("div","","grid"), fixed=el("label",title(key,spec));
+  const numeric=["number","integer"].includes(spec.type);
+  const input=el(numeric?"input":"select");
+  input.id="xp-param-"+key;
+  let axis=null;
+  if (numeric) {
+    input.type="number"; input.step=spec.type==="integer"?"1":"any"; input.required=true;
+    if (spec.min!=null) input.min=spec.min;
+    if (spec.max!=null) input.max=spec.max;
+    const scan=el("label",key+t(" 扫描值"," grid"));
+    axis=el("input"); axis.id="xp-axis-"+key; axis.value=seed; axis.oninput=countGrid;
+    scan.append(axis); row.append(fixed,scan);
+    xp("convergence").append(option(key));
+  } else {
+    for (const value of spec.choices || ["true","false"]) input.append(option(value));
+    row.append(fixed);
+  }
+  input.value=String(spec.default);
+  fixed.append(input);
+  controls.set(key,{key,spec,input,axis});
+  xp("params").append(row);
+}
+function build() {
+  const id=xp("case").value, m=cases[id];
+  controls.clear();
+  xp("params").replaceChildren();
+  xp("metric").replaceChildren();
+  xp("convergence").replaceChildren(option("",t("不计算","Off")));
+  xp("info").textContent=m?.available?m.engine+" · "+m.id:m?.reason || t("请先在工程计算中登记工程","Register a case in Engineering first");
+  xp("notice").textContent="";
+  if (!m?.available) { xp("submit").disabled=true; xp("count").textContent=""; return; }
+  const beam=id==="cantilever", thermal=id==="thermal";
+  for (const [key,spec] of Object.entries(m.metrics)) xp("metric").append(option(key,title(key,spec)));
+  xp("metric").value=beam?"tip":thermal?"prediction":Object.keys(m.metrics)[0];
+  for (const [key,spec] of Object.entries(m.parameters)) addField(key,spec,
+    beam && key==="elements"?"2,4,8,16":thermal && key==="horizon"?"2,4,6,8,10":"");
+  for (const [key,choices] of Object.entries(m.files || {})) addField(key,{type:"choice",choices,default:choices[0]},"");
+  const builtin=["cantilever","thermal","section","modal"].includes(id);
+  xp("reference").value=builtin?"analytic":"none";
+  xp("objective").value=beam?"error":"max";
+  xp("convergence").value=beam?"elements":"";
+  xp("direction").value="refine";
+  xp("formula").value=beam?"force*length**3/(3*young*inertia)":"";
+  referenceMode(); countGrid();
+}
+function submission() {
+  const project=xp("project").value.trim();
+  if (!project) throw Error(t("请输入项目名称","Enter a project name"));
+  const params={}, axes={};
+  for (const item of controls.values()) {
+    const entries=values(item);
+    if (entries.length) axes[item.key]=entries;
+    else params[item.key]=item.axis ? item.input.valueAsNumber :
+      item.spec.type==="boolean" ? item.input.value==="true" : item.input.value;
+  }
+  const mode=xp("reference").value;
+  const reference=mode==="formula"?{formula:xp("formula").value.trim()}:mode==="constant"?xp("constant").valueAsNumber:mode==="none"?null:"analytic";
+  if (mode==="formula" && !reference.formula) throw Error(t("请输入公式","Enter a formula"));
+  const convergence=mode==="none"?"":xp("convergence").value;
+  if (convergence && (Object.keys(axes).length!==1 || !axes[convergence] || axes[convergence].length<2 ||
+      axes[convergence].some(x=>x<=0))) throw Error(t("收敛分析需要单轴及至少两个正值","Convergence requires a single axis with at least two positive values"));
+  return {project,case_id:xp("case").value,metric:xp("metric").value,params,axes,reference,
+    rtol:mode==="none"?0:xp("rtol").valueAsNumber,atol:mode==="none"?0:xp("atol").valueAsNumber,
+    retries:xp("retries").valueAsNumber,objective:xp("objective").value,convergence,direction:xp("direction").value,
+    threads:xp("threads").valueAsNumber,timeout_sec:xp("timeout").valueAsNumber,priority:xp("priority").valueAsNumber};
+}
+function svg(tag, attrs, value="") {
+  const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,String(v));
+  node.textContent=value;
+  return node;
+}
+function plot(d,rows) {
+  xp("plot").replaceChildren();
+  const keys=Object.keys(d.axes), axis=keys.length===1?keys[0]:"";
+  const x=r=>axis?r.params[axis]:r.case_no;
+  const points=rows.filter(r=>Number.isFinite(x(r))).sort((a,b)=>x(a)-x(b));
+  const xs=points.map(x), ys=points.flatMap(r=>[r.value,r.reference]).filter(Number.isFinite);
+  xp("legend").textContent="";
+  if (!ys.length) return;
+  const x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
+  const scale=(v,a,b)=>a===b ? .5 : (v-a)/(b-a);
+  const px=r=>78+476*scale(x(r),x0,x1), py=v=>194-174*scale(v,y0,y1);
+  const chart=svg("svg",{viewBox:"0 0 596 230",role:"img","aria-label":d.metric});
+  for (const f of [0,.5,1]) {
+    const cy=194-174*f;
+    chart.append(svg("line",{x1:78,x2:554,y1:cy,y2:cy,stroke:"var(--line)"}));
+    if (y0!==y1 || f===.5) chart.append(svg("text",{x:71,y:cy+4,"text-anchor":"end"},fmt((1-f)*y0+f*y1,4)));
+    if (x0!==x1 || f===.5) chart.append(svg("text",{x:78+476*f,y:215,"text-anchor":"middle"},fmt((1-f)*x0+f*x1,4)));
+  }
+  for (const key of ["value","reference"]) {
+    const ref=key==="reference", color=ref?"var(--ok)":"var(--link)";
+    let prev=null;
+    for (const r of points) {
+      if (!Number.isFinite(r[key])) { prev=null; continue; }
+      const cx=px(r), cy=py(r[key]);
+      if (axis && prev) chart.append(svg("line",{x1:prev.cx,y1:prev.cy,x2:cx,y2:cy,stroke:color,
+        "stroke-width":ref?1.5:2,"stroke-dasharray":ref?"5 4":"none"}));
+      const dot=svg("circle",{cx,cy,r:ref?5:3,stroke:color,fill:ref?"none":color});
+      dot.append(svg("title",{},"#"+r.case_no+" · "+key+" = "+r[key]));
+      chart.append(dot); prev={cx,cy};
+    }
+  }
+  xp("plot").append(chart);
+  xp("legend").textContent=(axis || t("组合编号","Case number"))+" × "+d.metric+"  ·  "+
+    t("实心点为计算值","Filled points show results")+
+    (points.some(r=>Number.isFinite(r.reference))?t("，空心圆为参考值",", rings show references"):"");
+}
+function display(d) {
+  xp("empty").hidden=true;
+  xp("result").hidden=false;
+  active=["running","queued","cancelling"].includes(d.status);
+  xp("description").textContent=[d.project,d.case_id,d.metric,statusText(d.status)].join(" · ");
+  const latest=new Map();
+  for (const row of d.rows) if ((latest.get(row.case_no)?.attempt || 0)<row.attempt) latest.set(row.case_no,row);
+  const rows=[...latest.values()];
+  const best=latest.get(d.best);
+  const keys=Object.keys(d.axes);
+  const inputs=r=>keys.map(k=>k+" = "+r.params[k]).join(" · ");
+  const scan=d.reference==null;
+  const ref=d.reference==="analytic"?t("内置解析解","Built-in solution"):
+    scan?t("仅扫描","No reference"):d.reference?.formula ?? fmt(d.reference);
+  const target=d.objective==="error"?t("绝对误差最小","Minimum absolute error"):
+    d.objective==="max"?t("指标最大","Maximum metric"):t("指标最小","Minimum metric");
+  xp("criterion").textContent=[ref,scan?"":"rtol "+fmt(d.rtol)+" · atol "+fmt(d.atol),target,
+    d.convergence?d.convergence+(d.direction==="shrink"?" ↓":" ↑"):""].filter(Boolean).join(" · ");
+  xp("progress-label").textContent=scan?t("已完成 / 总数","Completed / total"):t("通过 / 总数","Accepted / total");
+  xp("progress").textContent=(scan?rows.filter(r=>r.status==="done").length:d.passed)+" / "+d.total;
+  xp("best").textContent=best?"#"+best.case_no+" · "+fmt(best.value):"—";
+  xp("choice").textContent=best?inputs(best):t("当前没有符合条件的组合","No eligible candidate yet");
+  xp("order").textContent=fmt(d.order,5);
+  xp("report").textContent=d.report || "—";
+  xp("failures").replaceChildren();
+  xp("rows").replaceChildren(...d.rows.map(r=>{
+    const tr=el("tr","",r===best?"best":"");
+    const header=el("td","#"+r.case_no+" / "+r.attempt);
+    header.title=r.job_id;
+    const check=r.accepted===true?t("通过","Pass"):r.accepted===false?t("未通过","Fail"):"—";
+    tr.append(header,el("td",inputs(r)),el("td",statusText(r.status)),
+      ...["value","reference","abs_error","rel_error","order"].map(k=>el("td",fmt(r[k]))),
+      el("td",check,r.accepted===true?"ok":r.accepted===false?"bad":""));
+    if (r.error) xp("failures").append(el("p","#"+r.case_no+" / "+r.attempt+" · "+r.error));
+    return tr;
+  }));
+  plot(d,rows);
+}
+function historyList(items) {
+  const selection=items.some(d=>d.id===selected)?selected:items[0]?.id || "";
+  xp("history").replaceChildren(...items.map(d=>option(d.id,[d.project,d.metric,statusText(d.status),d.id].join(" · "))));
+  xp("history").value=selection;
+  xp("history").disabled=!selection;
+  return selection;
+}
+async function load(id) {
+  const seq=++details;
+  xp("detail-error").textContent="";
+  if (selected!==id || !id) {
+    xp("result").hidden=true;
+    xp("empty").hidden=!!id;
+  }
+  selected=id;
+  if (!id) { active=false; return; }
+  try {
+    const d=await request(endpoint+"/"+encodeURIComponent(id));
+    if (seq===details) display(d);
+  } catch(e) {
+    if (seq===details) xp("detail-error").textContent=e.message;
+  }
+}
+async function refresh(force=false) {
+  const seq=++revision;
+  loading=true;
+  try {
+    const [data,recent]=await Promise.all([request("/api/engineering"),request(endpoint)]);
+    if (seq!==revision) return;
+    xp("error").textContent="";
+    const previous=xp("case").value;
+    if (JSON.stringify(data.cases)!==JSON.stringify(cases) || !previous) {
+      const old=cases[previous];
+      cases=data.cases || {};
+      const list=Object.values(cases);
+      xp("case").replaceChildren(...list.map(m=>option(m.id,m.label+" · "+m.engine)));
+      const next=cases[previous] || list.find(m=>m.id==="cantilever" && m.available) || list.find(m=>m.available) || list[0];
+      xp("case").value=next?.id || "";
+      if (!next || JSON.stringify(old)!==JSON.stringify(next)) build();
+    }
+    const id=historyList(recent.experiments);
+    if (force || selected!==id || active || !id || xp("detail-error").textContent) await load(id);
+  } catch(e) {
+    if (seq===revision) xp("error").textContent=e.message;
+  } finally { if (seq===revision) loading=false; }
+}
+xp("form").onsubmit=async ev=>{
+  ev.preventDefault();
+  if (posting || !xp("form").reportValidity()) return;
+  countGrid();
+  if (xp("submit").disabled) return;
+  let body;
+  const notice=xp("notice");
+  try { body=submission(); }
+  catch(e) { notice.className="bad"; notice.textContent=e.message; return; }
+  revision++; details++;
+  posting=true;
+  xp("fields").disabled=xp("refresh").disabled=xp("history").disabled=true;
+  notice.textContent="";
+  try {
+    const result=await request(endpoint,body);
+    selected=result.id;
+    historyList([result]);
+    xp("detail-error").textContent="";
+    xp("error").textContent="";
+    display(result);
+    notice.className="ok"; notice.textContent=t("已提交 ","Submitted ")+result.id;
+    await refresh();
+  } catch(e) { notice.className="bad"; notice.textContent=e.message; }
+  finally {
+    posting=loading=false;
+    xp("fields").disabled=xp("refresh").disabled=false;
+    xp("history").disabled=!selected;
+  }
+};
+xp("case").onchange=build;
+xp("reference").onchange=xp("convergence").onchange=referenceMode;
+xp("history").onchange=()=>load(xp("history").value);
+xp("refresh").onclick=()=>refresh(true);
+refresh();
+setInterval(()=>{if (!document.hidden && !loading && !posting) refresh();},5000);
+</script>
+</body>
+</html>

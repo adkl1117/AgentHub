@@ -26,7 +26,7 @@ class Settings:
     port: int = int(os.environ.get("AGENTHUB_PORT", "8765"))
     token: str = os.environ.get("AGENTHUB_TOKEN", "")
     max_depth: int = 2            # 主 agent 深度 0；子 agent 最多再往下调到深度 2
-    max_concurrent: int = 2       # 同时运行的子 agent 上限
+    max_concurrent: int = 5       # 全局 CLI 并发上限，项目还受调度策略限制
     default_timeout_min: int = 10
     max_message_chars: int = 2000  # 单条传话上限，逼大家写精简
     max_summary_chars: int = 500

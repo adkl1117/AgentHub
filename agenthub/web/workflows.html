@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>科研工作流</title>
+<style>
+  :root { color-scheme:light; --bg:#f3f7fd; --panel:#fff; --ink:#0e2340; --muted:#516782;
+    --line:#dbe5f1; --link:#1760b8; --ok:#19714b; --warn:#91520c; --bad:#b43229; }
+  @media (prefers-color-scheme:dark) {
+    :root { color-scheme:dark; --bg:#0b1220; --panel:#121b2c; --ink:#e6eefa; --muted:#a3b4cc;
+      --line:#293952; --link:#8fbffc; --ok:#64d6a5; --warn:#f6bf7c; --bad:#ff9a94; }
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; color:var(--ink); background:var(--bg); font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+  main { max-width:1420px; margin:auto; padding:16px 26px; overflow-wrap:anywhere; }
+  button, select, input, textarea { font:inherit; border:1px solid var(--line); padding:7px 10px; border-radius:7px;
+    min-width:0; max-width:100%; color:var(--ink); background:var(--panel); }
+  input, select, textarea { width:100%; }
+  button, summary { cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--link); }
+  button:disabled { opacity:.53; cursor:default; }
+  button.primary { color:var(--panel); background:var(--ink); border-color:var(--ink); }
+  h1, h2, p, fieldset { margin:0; }
+  h1 { font-size:18px; } h2, summary { font-size:15px; font-weight:600; }
+  a { color:var(--link); text-underline-offset:3px; }
+  .row, header { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; }
+  header h1, .row h2 { margin-right:auto; }
+  .columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.12fr); gap:16px; }
+  .columns > * { min-width:0; }
+  section { margin-top:14px; padding:16px; border-radius:12px; background:var(--panel); border:1px solid var(--line); }
+  small, .sub { font-size:12px; color:var(--muted); }
+  small { display:block; }
+  .ok, .done { color:var(--ok); } .running { color:var(--link); }
+  .warn, .queued, .cancelling { color:var(--warn); }
+  .bad, .failed, .timeout, .interrupted, .blocked { color:var(--bad); }
+  .tag { font-size:12px; padding:1px 8px; border-radius:20px; border:1px solid currentColor; }
+  fieldset { display:grid; min-width:0; gap:10px; padding:10px 0 0; border:0; }
+  label { display:grid; gap:4px; font-size:13px; min-width:0; }
+  .pair { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:end; }
+  code, textarea, .mono { font-family:Consolas,monospace; font-size:12px; }
+  textarea { min-height:176px; resize:vertical; line-height:1.55; tab-size:2; }
+  p, #wf-select, [role=status]:not(:empty), #wf-preview, #wf-nodes { margin-top:10px; }
+  .node { border:1px solid var(--line); border-radius:9px; padding:10px; margin-top:8px; min-width:0; }
+  .node .row strong { margin-right:auto; }
+  .node .mono, .node small { margin-top:4px; }
+  .node strong { font-weight:600; }
+  .stage { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(168px,100%),1fr)); gap:8px; }
+  .caption { color:var(--muted); font-size:12px; margin-top:12px; }
+  #wf-ports { display:grid; gap:3px; }
+  #wf-preview .node { background:var(--bg); }
+  #wf-preview .mono { color:var(--link); }
+  @media (max-width:850px) {
+    .columns { display:block; }
+    main, section { padding:12px; }
+    textarea { font-size:13px; }
+  }
+  @media (max-width:420px) { .pair { grid-template-columns:minmax(0,1fr); } }
+</style>
+</head>
+<body>
+<main translate="no">
+  <header>
+    <a href="/engineering" data-en="← Engineering">← 工程计算</a>
+    <h1 data-en="Workflows">科研工作流</h1>
+    <button id="wf-refresh" data-en="Refresh">刷新</button>
+    <button id="wf-lang" data-lang-btn>English</button>
+  </header>
+  <div id="wf-error" class="bad" role="status"></div>
+  <div class="columns">
+    <section>
+      <h2 data-en="New workflow">新建工作流</h2>
+      <form id="wf-form">
+        <fieldset id="wf-fields">
+          <label><span data-en="Project name">项目名称</span><input id="wf-project" maxlength="80" autocomplete="off" required></label>
+          <div class="pair">
+            <label><span data-en="Starter template">起始模板</span>
+              <select id="wf-template">
+                <option value="beam" data-en="Section → deflection and frequency">截面 → 挠度与频率</option>
+                <option value="custom" data-en="Blank workflow">空白工作流</option>
+              </select>
+            </label>
+            <button type="button" id="wf-reset" data-en="Apply template">应用模板</button>
+          </div>
+          <div class="pair">
+            <label><span data-en="Registered case">已注册工程</span><select id="wf-case"></select></label>
+            <button type="button" id="wf-add" disabled data-en="Append node">追加节点</button>
+          </div>
+          <div id="wf-ports" class="sub"></div>
+          <label><span data-en="Nodes (JSON array, up to 16)">节点（JSON 数组，最多 16 个）</span>
+            <textarea id="wf-json" spellcheck="false" rows="14" required></textarea>
+          </label>
+          <details>
+            <summary data-en="How to connect nodes">如何连接节点</summary>
+            <p data-en="Start a name with a letter. Use up to 48 letters, digits, underscores or hyphens. Remove the matching key from params when binding a value.">节点名以英文字母开头，最多 48 个英文字母、数字、下划线或连字符。绑定参数时请从 params 中移除同名键。</p>
+            <p data-en="Use name for the node ID, case_id for the registered case, and params for explicit input values. The nodes in depends_on must finish before this node starts.">name 为节点名，case_id 为工程编号，params 指定参数。depends_on 列出必须先完成的节点。</p>
+            <p data-en="Use bind to pass a metric and files to pass a file. The source starts with the upstream node name and a dot. The example below receives data from geo.">用 bind 传递指标，files 传递文件。来源由上游节点名、点号及指标或文件名组成。下面的例子从 geo 接收数据。</p>
+            <code>{"name":"freq","case_id":"modal","bind":{"inertia":"geo.inertia"},"files":{"section.csv":"geo.section.csv"}}</code>
+            <p data-en="Per-node resource options include threads, timeout_sec and priority. The server checks the graph and input data before running.">节点可设置 threads、timeout_sec 和 priority。服务端会在执行前校验依赖与输入。</p>
+          </details>
+          <button type="submit" class="primary" id="wf-submit" disabled data-en="Run workflow">运行工作流</button>
+        </fieldset>
+      </form>
+      <div id="wf-notice" role="status"></div>
+    </section>
+    <div>
+      <section>
+        <h2 data-en="Dependency preview">依赖预览</h2>
+        <p class="sub" data-en="Nodes on the same level may run in parallel when resources are available.">资源允许时，同层节点可并行运行。</p>
+        <div id="wf-preview"></div>
+        <div id="wf-invalid" class="bad" role="status"></div>
+      </section>
+      <section>
+        <div class="row">
+          <h2 data-en="Workflow runs">运行记录</h2>
+          <span id="wf-state"></span>
+          <button class="bad" id="wf-cancel" hidden data-en="Cancel workflow">取消工作流</button>
+        </div>
+        <select id="wf-select" aria-label="Workflow"></select>
+        <small id="wf-id" class="mono"></small>
+        <div id="wf-failure" class="bad" role="status"></div>
+        <div id="wf-nodes"></div>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="/static/i18n.js"></script>
+<script>
+"use strict";
+const wf = id => document.getElementById("wf-"+id);
+const t = (zh,en) => I18N.lang === "en" ? en : zh;
+if (I18N.lang === "en") {
+  document.title="Workflows";
+  document.querySelectorAll("[data-en]").forEach(node=>{node.textContent=node.dataset.en;});
+}
+wf("lang").hidden=new URLSearchParams(location.search).has("embed");
+const preset=[
+  {name:"geo",case_id:"section",params:{width:40,height:70}},
+  {name:"beam",case_id:"cantilever",bind:{inertia:"geo.inertia"}},
+  {name:"freq",case_id:"modal",bind:{inertia:"geo.inertia"},files:{"section.csv":"geo.section.csv"}}
+];
+const statuses={
+  queued:t("排队","Queued"), running:t("运行中","Running"), cancelling:t("取消中","Cancelling"),
+  cancelled:t("已取消","Cancelled"), failed:t("失败","Failed"), timeout:t("超时","Timeout"),
+  done:t("已完成","Done"), interrupted:t("中断","Interrupted"), waiting:t("等待依赖","Waiting"),
+  blocked:t("受阻","Blocked")
+};
+function el(tag,text,style="") {
+  const node=document.createElement(tag);
+  if (text!=null) node.textContent=String(text);
+  node.className=style;
+  return node;
+}
+function badge(status) {
+  const known=Object.hasOwn(statuses,status);
+  return el("span",known ? statuses[status] : status,known ? "tag "+status : "tag");
+}
+function option(value,label) {
+  const item=el("option",label);
+  item.value=value;
+  return item;
+}
+const fmt=x=>Number.isFinite(x) ? String(Number(x.toPrecision(10))) : "—";
+const when=x=>x ? new Date(x*1000).toLocaleString(I18N.loc) : "—";
+let cases={}, selected="", current=null, posting=false, fetching=false, revision=0, detailRevision=0;
+let catalogKey="", listKey="", detailKey="", armed="", timer, applied="";
+const lookup=id=>Object.hasOwn(cases,id) ? cases[id] : null;
+async function request(path,body) {
+  const res=await fetch(path,body===undefined ? {cache:"no-store"} : {
+    method:"POST",headers:{"X-AgentHub":"1","Content-Type":"application/json"},body:JSON.stringify(body)
+  });
+  const reply=await res.json();
+  if (!res.ok || (reply.error && !reply.id)) throw Error(reply.error || t("请求失败","Request failed"));
+  return reply;
+}
+function ports() {
+  const c=lookup(wf("case").value);
+  const target=wf("ports");
+  target.replaceChildren();
+  wf("add").disabled=!c?.available;
+  if (!c) {
+    target.textContent=t("请先在工程计算页查看本机注册方法。","See Engineering for local registration instructions.");
+    return;
+  }
+  if (!c.available) target.append(el("span",c.reason,"bad"));
+  for (const [label,keys] of [
+    [t("参数","Parameters"),[...Object.keys(c.parameters),...Object.keys(c.files || {})]],
+    [t("指标","Metrics"),Object.keys(c.metrics)],
+    [t("输入端口","File inputs"),c.inputs || []],
+    [t("产物","Artifacts"),c.artifacts || []]
+  ]) if (keys.length) target.append(el("span",label+" · "+keys.join(", ")));
+}
+function catalog(data) {
+  const key=JSON.stringify(data);
+  if (key===catalogKey) return;
+  const list=Object.values(data);
+  cases=data;
+  const saved=wf("case").value;
+  wf("case").replaceChildren(...list.map(c=>option(c.id,c.label+" · "+c.id)));
+  wf("case").value=lookup(saved) ? saved : (list.find(c=>c.available) || list[0])?.id || "";
+  ports();
+  preview();
+  catalogKey=key;
+}
+function parse() {
+  const nodes=JSON.parse(wf("json").value);
+  if (!Array.isArray(nodes)) throw Error(t("请填写节点数组","Enter a node array"));
+  return nodes;
+}
+function layers(nodes) {
+  if (!nodes.length) throw Error(t("请添加一个或多个节点","Add at least one node"));
+  if (nodes.length>16) throw Error(t("工作流最多 16 个节点","Up to 16 nodes per workflow"));
+  const remaining=new Map(), ready=new Set(), stages=[];
+  for (const n of nodes) {
+    if (!n || typeof n.name!=="string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/.test(n.name) || remaining.has(n.name) || typeof n.case_id!=="string")
+      throw Error(t("节点需要独立名称与工程编号","Each node needs a unique name and a case ID"));
+    if ((n.depends_on!==undefined && !Array.isArray(n.depends_on)) ||
+        [n.bind,n.files,n.params].some(x=>x!==undefined && (!x || Array.isArray(x) || typeof x!=="object")))
+      throw Error(n.name+" · "+t("依赖或绑定格式错误","Invalid dependencies or bindings"));
+    if (Object.keys(n.bind || {}).some(k=>Object.hasOwn(n.params || {},k)))
+      throw Error(n.name+" · "+t("params 和 bind 中的参数重复","Duplicate key in params and bind"));
+    const deps=new Set(n.depends_on || []), links=[];
+    for (const map of [n.bind || {},n.files || {}]) for (const [key,source] of Object.entries(map)) {
+      if (typeof source!=="string" || source.indexOf(".")<=0 || source.endsWith("."))
+        throw Error(n.name+" · "+t("请用 节点.输出 指定来源","Use node.output for a binding"));
+      deps.add(source.split(".")[0]);
+      links.push(source+" → "+key);
+    }
+    remaining.set(n.name,{n,deps,links});
+  }
+  while (remaining.size) {
+    const next=[...remaining.values()].filter(item=>[...item.deps].every(id=>ready.has(id)));
+    if (!next.length) throw Error(t("存在循环或缺失的依赖","Missing dependency or cycle"));
+    stages.push(next);
+    for (const item of next) {
+      ready.add(item.n.name);
+      remaining.delete(item.n.name);
+    }
+  }
+  return stages;
+}
+function preview() {
+  const target=wf("preview");
+  target.replaceChildren();
+  wf("invalid").textContent="";
+  wf("submit").disabled=true;
+  let valid=true;
+  try {
+    const nodes=parse();
+    const groups=layers(nodes);
+    groups.forEach((stage,index)=>{
+      const row=el("div",null,"stage");
+      target.append(el("div",t("第 ","Level ")+(index+1)+t(" 层",""),"caption"),row);
+      for (const {n,deps,links} of stage) {
+        const c=lookup(n.case_id), card=el("div",null,"node");
+        card.append(el("strong",n.name+" · "+n.case_id));
+        if (!c?.available) {
+          valid=false;
+          card.append(el("small",c?.reason || t("工程不可用","Case unavailable"),"bad"));
+        } else card.append(el("small",c.label+" · "+c.engine));
+        if (deps.size) card.append(el("small",t("依赖 ","After ")+[...deps].join(", ")));
+        for (const link of links) card.append(el("div",link,"mono"));
+        row.append(card);
+      }
+    });
+    wf("submit").disabled=!valid;
+    return valid ? nodes : null;
+  } catch (e) {
+    wf("invalid").textContent=e.message;
+    return null;
+  }
+}
+function apply() {
+  if (applied && wf("json").value!==applied && !confirm(t("替换当前节点配置？","Replace your current nodes?"))) return;
+  const example=wf("template").value==="custom" ? [] : preset;
+  applied=JSON.stringify(example,null,2);
+  wf("json").value=applied;
+  preview();
+}
+function appendCase() {
+  const c=lookup(wf("case").value);
+  if (!c?.available) return;
+  try {
+    const list=parse();
+    if (list.length>=16) throw Error(t("工作流最多 16 个节点","Up to 16 nodes per workflow"));
+    let i=list.length+1;
+    while (list.some(n=>n?.name==="step"+i)) i++;
+    const params=Object.fromEntries(Object.entries(c.parameters).map(([k,s])=>[k,s.default]));
+    for (const [k,v] of Object.entries(c.files || {})) params[k]=v[0];
+    list.push({name:"step"+i,case_id:c.id,params});
+    wf("json").value=JSON.stringify(list,null,2);
+    wf("json").scrollTop=wf("json").scrollHeight;
+    preview();
+  } catch (e) { wf("invalid").textContent=e.message; }
+}
+function disarm() {
+  armed="";
+  clearTimeout(timer);
+  wf("cancel").textContent=t("取消工作流","Cancel workflow");
+}
+function display(flow) {
+  const key=JSON.stringify(flow);
+  if (key===detailKey) return;
+  wf("nodes").replaceChildren();
+  wf("state").replaceChildren();
+  wf("cancel").hidden=flow?.status!=="running";
+  wf("id").textContent=flow?.id || "";
+  if (flow) {
+    wf("state").append(badge(flow.status));
+    for (const node of flow.nodes) {
+      const row=el("div",null,"node"), top=el("div",null,"row");
+      top.append(el("strong",node.name+" · "+node.case_id),badge(node.status));
+      row.append(top);
+      if (node.job_id) row.append(el("small",node.job_id,"mono"));
+      for (const [k,v] of Object.entries(node.metrics || {}))
+        row.append(el("div",k+" = "+fmt(v),"mono"));
+      if (node.error) row.append(el("small",node.error,"bad"));
+      wf("nodes").append(row);
+    }
+  } else wf("nodes").append(el("small",t("暂无运行记录","No workflows yet")));
+  detailKey=key;
+}
+async function inspect(id) {
+  const seq=++detailRevision;
+  if (selected!==id) {
+    disarm();
+    selected=id;
+    current=null;
+    display(null);
+  }
+  wf("failure").textContent="";
+  if (!id) { display(null);return; }
+  try {
+    const flow=await request("/api/workflows/"+encodeURIComponent(id));
+    if (seq!==detailRevision || selected!==id) return;
+    current=flow;
+    display(flow);
+  } catch (e) { if (seq===detailRevision) wf("failure").textContent=e.message; }
+}
+async function refresh(force=false) {
+  const seq=++revision;
+  fetching=true;
+  try {
+    const [available,history]=await Promise.all([request("/api/engineering"),request("/api/workflows")]);
+    if (seq!==revision) return;
+    catalog(available.cases || {});
+    const flows=history.workflows;
+    const key=JSON.stringify(flows.map(f=>[f.id,f.status,f.project]));
+    if (key!==listKey) {
+      const list=flows.map(f=>option(f.id,f.project+" · "+when(f.created_at)+" · "+f.id));
+      wf("select").replaceChildren(...list);
+      wf("select").disabled=!flows.length;
+      listKey=key;
+    }
+    const id=flows.some(f=>f.id===selected) ? selected : flows[0]?.id || "";
+    wf("select").value=id;
+    wf("error").textContent="";
+    if (force || current?.id!==id || current.status==="running") await inspect(id);
+  } catch (e) {
+    if (seq===revision) wf("error").textContent=e.message;
+  } finally { if (seq===revision) fetching=false; }
+}
+async function write(path,body) {
+  if (posting) return;
+  revision++;
+  detailRevision++;
+  posting=true;
+  disarm();
+  const notice=wf("notice");
+  notice.textContent="";
+  for (const key of ["fields","cancel","refresh","select"]) wf(key).disabled=true;
+  try {
+    const flow=await request("/api/workflows"+path,body);
+    current=flow;
+    selected=flow.id;
+    display(flow);
+    notice.className="ok";
+    notice.textContent=path ? t("已请求取消","Cancellation requested") : t("已提交","Workflow submitted");
+    listKey="";
+    await refresh(true);
+  } catch (e) {
+    notice.className="bad";
+    notice.textContent=e.message;
+  } finally {
+    posting=fetching=false;
+    for (const key of ["fields","cancel","refresh","select"]) wf(key).disabled=false;
+  }
+}
+wf("form").onsubmit=async ev=>{
+  ev.preventDefault();
+  if (posting || !wf("form").reportValidity()) return;
+  const nodes=preview(), project=wf("project").value.trim();
+  if (!nodes) return;
+  if (!project) {
+    wf("notice").className="bad";
+    wf("notice").textContent=t("请输入项目名称","Enter a project name");
+    wf("project").focus();
+    return;
+  }
+  await write("",{project,nodes});
+};
+wf("cancel").onclick=async()=>{
+  if (posting || current?.status!=="running") return;
+  if (armed!==current.id) {
+    disarm();
+    armed=current.id;
+    wf("cancel").textContent=t("再次点击确认取消","Click again to cancel");
+    timer=setTimeout(disarm,5000);
+    return;
+  }
+  await write("/"+encodeURIComponent(current.id)+"/cancel",{});
+};
+wf("case").onchange=ports;
+wf("add").onclick=appendCase;
+wf("json").oninput=preview;
+wf("reset").onclick=apply;
+wf("refresh").onclick=()=>refresh(true);
+wf("select").onchange=()=>inspect(wf("select").value);
+apply();
+refresh();
+setInterval(()=>{if (!document.hidden && !posting && !fetching) refresh();},5000);
+</script>
+</body>
+</html>

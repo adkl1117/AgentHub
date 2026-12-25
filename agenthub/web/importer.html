@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>工程导入向导</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f8fe;color:#11243f;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1160px;margin:auto;padding:20px 26px 40px}header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}a{color:#1454c9;text-decoration:none}a:hover{text-decoration:underline}h1{font-size:20px;letter-spacing:.02em;margin-right:auto}
+h2{font-size:16px;display:flex;align-items:center;gap:10px;margin-bottom:16px}h2 span:first-child{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:8px;background:#e6efff;color:#185adb;font-size:13px}
+h3{font-size:14px;margin:20px 0 6px}p,small,label,summary{color:#52677f}small,label{font-size:13px}p{margin-top:10px}
+.columns{display:grid;grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);align-items:start;gap:18px;margin-top:20px}
+section{min-width:0;background:white;border:1px solid #dce5f2;border-radius:14px;box-shadow:0 3px 8px #18346405;padding:22px}
+input,select,button{font:inherit;color:#13294c;background:white;min-width:0;border:1px solid #cdd9e9;border-radius:7px;padding:8px 10px}input,select{width:100%;margin-top:5px}
+button,summary{cursor:pointer}button:disabled{opacity:.5;cursor:default}button:hover:enabled,.drop:hover,.over{background:#ebf3ff;border-color:#6295ee}button.primary{color:white;background:#165ee5;border-color:#165ee5;display:flex;justify-content:center;align-items:center;gap:8px;width:100%;margin-top:14px;font-weight:600;padding:11px}
+button.primary:hover:enabled{background:#0d46ad}input:focus,select:focus,button:focus-visible,summary:focus-visible{outline:2px solid #3773f2;outline-offset:1px}
+.drop{width:100%;display:grid;justify-items:center;gap:6px;border:1px dashed #85a9ed;border-radius:10px;background:#f5f9ff;padding:22px 10px;color:#0f50bb}
+.samples{margin:14px 0;gap:8px;font-size:13px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;background:#f1f5fb;color:#143964;padding:14px;border-radius:9px;font:13px/1.6 Consolas,monospace;margin:10px 0 0}
+#name{font:600 14px Consolas,monospace;overflow-wrap:anywhere}#notice{color:#aa3030;margin:6px 0;overflow-wrap:anywhere}
+.summary{background:#f5f8fc;padding:10px 12px;border-radius:7px;margin:14px 0 0}#kind{color:#165ee5;font-weight:600}
+.pair,.param{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:10px 0}.param{grid-template-columns:minmax(0,1fr) minmax(90px,1fr) minmax(0,1fr) minmax(0,.8fr);align-items:end;gap:8px}
+.param strong{align-self:center;overflow-wrap:anywhere;font:600 14px/1.5 Consolas,monospace;color:#1b365d}
+.output{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}details{border-top:1px solid #e0e8f4;margin-top:16px;padding-top:12px}summary{font-weight:600;color:#194783}
+details pre{max-height:220px}#bundle{margin-top:14px}#bundle .row{gap:6px}#bundle button{font:13px Consolas,monospace;overflow-wrap:anywhere}
+#bundle [aria-pressed=true]{background:#e8f1ff;color:#1852c0;border-color:#c8dafb}#invalid{color:#aa3030}#register{margin-top:18px}
+@media(max-width:850px){.columns{grid-template-columns:minmax(0,1fr)}main{padding:14px}section{padding:16px}}
+@media(max-width:480px){.param,.pair{grid-template-columns:repeat(2,minmax(0,1fr))}.param{margin-bottom:14px}header{gap:8px}h1{font-size:17px}label{overflow-wrap:anywhere}}
+</style>
+</head>
+<body>
+<main translate="no">
+<header>
+<a href="/engineering" data-en="← Engineering">← 工程计算</a>
+<h1 data-en="Import a case">工程导入向导</h1>
+<a href="/workflows" data-en="Workflows">科研工作流</a>
+<button id="lang" data-lang-btn>English</button>
+</header>
+<p data-en="Turn a local function into an editable case. The source stays in this tab and is never executed here.">将本机函数转换为可编辑的工程。源码只在当前浏览器标签页内处理，导入时不会执行。</p>
+<div class="columns">
+<section>
+<h2><span>1</span><span data-en="Choose a source file">选择源文件</span></h2>
+<input id="file" type="file" accept=".py,.m" hidden>
+<button class="drop" id="drop">
+<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg>
+<strong data-en="Drop a file or browse">拖入文件或点击选择</strong>
+<small>Python (.py)   /   MATLAB (.m)   ·   UTF-8   ·   ≤ 1 MiB</small>
+</button>
+<div class="row samples"><small data-en="Try an example">试用示例</small><button id="python">Python</button><button id="matlab">MATLAB</button></div>
+<div role="alert" id="notice"></div>
+<div class="row"><span id="name"></span><small id="kind"></small></div>
+<pre id="source"></pre>
+<p data-en="Use one top-level function with a single-line signature, numeric positional inputs, and scalar or tuple outputs. Check the detected fields. Include any dependencies manually before registration.">请使用单行签名的顶层函数，按位置传入数值，返回一个或多个标量。请核对识别结果，登记前自行补齐外部依赖。</p>
+<details><summary data-en="Supported syntax">支持的语法</summary>
+<p data-en="Python uses the first top-level def, optional int or float annotations and literal numeric defaults. Give each return value its own field, in order. Expressions default to value. Dictionaries, keyword-only and variadic arguments are unsupported.">Python 识别第一个顶层 def，支持 int、float 标注及字面数值默认值。返回值按顺序命名，表达式默认记为 value。不支持字典、仅关键字参数或可变参数。</p>
+<p data-en="MATLAB reads the main function, named outputs and numeric defaults in an arguments block. Supply missing values. Use ASCII identifiers and a distinct case ID.">MATLAB 读取主函数、具名输出与 arguments 块中的数值默认值。缺失的默认值需填写。使用英文字段名和未占用的工程编号。</p>
+</details>
+</section>
+<section>
+<h2><span>2</span><span data-en="Check the interface">核对工程接口</span></h2>
+<form id="settings">
+<div class="pair">
+<label><span data-en="Case ID">工程编号</span><input id="case" maxlength="48" autocomplete="off" required></label>
+<label><span data-en="Display name">显示名称</span><input id="label" maxlength="120" required></label>
+</div>
+<h3 data-en="Inputs">输入参数</h3>
+<div id="params"></div>
+<h3 data-en="Output metrics">输出指标</h3>
+<div id="metrics"></div>
+</form>
+<p id="invalid" role="status"></p>
+<details id="review"><summary data-en="Preview package files">预览工程包文件</summary><div id="bundle"></div></details>
+<button id="download" class="primary" disabled>
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M4 20h16"/></svg>
+<span data-en="Download case (.zip)">下载工程包 (.zip)</span>
+</button>
+<div id="register">
+<h2><span>3</span><span data-en="Review and register locally">本机审查与登记</span></h2>
+<p data-en="Extract to a new, empty folder as shown below. Never overwrite existing files. Review all sources. Registered jobs run with the service account's permissions. From the repository root run the command below, then refresh Engineering.">按下方路径将 ZIP 解压到新建的空目录，避免覆盖已有文件。先审查所有源码，登记后的作业将使用服务账户权限。确认可信后，在仓库根目录执行下方命令，再刷新工程计算页面。</p>
+<pre id="command"></pre>
+</div>
+</section>
+</div>
+</main>
+<script src="/static/i18n.js"></script>
+<script>
+"use strict";
+const t=(zh,en)=>I18N.lang==="en"?en:zh;
+const examples={
+  python:"def rectangle(width: float = 4, height: float = 7):\n    area = width * height\n    perimeter = 2 * (width + height)\n    return area, perimeter\n",
+  matlab:"function [area, perimeter] = rectangle_stats(width, height)\narguments\n    width (1,1) double = 4\n    height (1,1) double = 7\nend\narea = width * height;\nperimeter = 2 * (width + height);\nend\n"
+};
+function check(ok,msg){if(!ok)throw new Error(msg)}
+const key=s=>/^[A-Za-z][A-Za-z0-9_]{0,62}$/.test(s)&&!["constructor","prototype"].includes(s);
+const device=s=>/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(s);
+function listOk(items){
+  check(items.length<=64&&items.every(key)&&new Set(items).size===items.length,
+    t("字段名须唯一，以英文字母开头，最多 63 个字符。最多 64 个字段。","Use up to 64 distinct ASCII identifiers of at most 63 characters, starting with a letter."));
+}
+const numeric=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+function parseSource(source,engine){
+  const py=engine==="python",err=t("未识别有效的单行函数签名，请参照示例。","Expected a one-line function signature. Check the example.");
+  check(py||engine==="matlab",err);
+  const lines=source.replace(/^\uFEFF/,"").split(/\r\n?|\n/);
+  const i=lines.findIndex(s=>py?/^def\s/.test(s):/^\s*[^%\s]/.test(s));
+  check(i>=0&&lines[i].length<=4096,err);
+  let fn,args,outs;
+  if(py){
+    const header=lines[i].split("#")[0].trim();
+    const m=/^def\s+(\w+)\s*\(([^()]*)\)\s*(?:->\s*[^:]+)?\s*:\s*(.*)$/.exec(header);
+    check(m,err);
+    fn=m[1];args=m[2].trim().replace(/,$/,"");
+    const body=[m[3]];
+    for(let n=i+1;n<lines.length;n++){
+      if(/^[^\s#]/.test(lines[n]))break;
+      body.push(lines[n].trim());
+    }
+    const ret=body.find(s=>/^return(?:\s|\()/.test(s));
+    check(ret,t("未检测到返回值，请使用 return 返回标量。","Return one or more numeric scalars."));
+    let expr=ret.slice(6).split("#")[0].trim();
+    check(expr.length<=4096,err);
+    while(expr.startsWith("(")&&expr.endsWith(")")){
+      let level=0;
+      const before=expr.length;
+      for(let j=0;j<expr.length;j++){
+        if(expr[j]==="(")level++;
+        if(expr[j]===")")level--;
+        if(!level){
+          if(j===expr.length-1)expr=expr.slice(1,-1).trim();
+          break;
+        }
+      }
+      if(expr.length===before)break;
+    }
+    check(expr&&!/^[{\[]/.test(expr)&&!expr.endsWith(","),t("需要标量或多个独立的标量输出。","Return a scalar or a tuple of at least two scalars."));
+    const parts=[];
+    let depth=0,start=0;
+    for(let p=0;p<expr.length;p++){
+      if("([{".includes(expr[p]))depth++;
+      if(")]}".includes(expr[p]))depth--;
+      check(depth>=0,err);
+      if(expr[p]===","&&depth===0){parts.push(expr.slice(start,p).trim());start=p+1}
+    }
+    check(depth===0,err);
+    parts.push(expr.slice(start).trim());
+    outs=parts.map((v,k)=>key(v)?v:parts.length===1?"value":"value"+(k+1));
+    if(new Set(outs).size!==outs.length)outs=outs.map((_,k)=>"value"+(k+1));
+  }else{
+    const m=/^function\s+(?:\[\s*([^\]]+)\]|(\w+))\s*=\s*(\w+)\s*\(([^()]*)\)\s*;?$/.exec(lines[i].split("%")[0].trim());
+    check(m,err);
+    fn=m[3];args=m[4].trim();outs=(m[1]||m[2]).trim().split(/[,\s]+/);
+    check(!device(fn)&&!["ah_entry","varargin","varargout","startup","finish","pathdef","matlabrc","which","assert","feval","fullfile","pwd","strcmpi","fileread","jsondecode","jsonencode","isnumeric","isreal","isscalar","isfinite","double","version","struct","fopen","fprintf","fclose"].includes(fn.toLowerCase()),err);
+  }
+  check(key(fn),err);
+  const defaults=new Map();
+  if(!py){
+    let inBlock=false;
+    for(const s of lines.slice(i+1)){
+      const line=s.split("%")[0].trim();
+      if(line==="arguments"){inBlock=true;continue}
+      if(!inBlock&&line)break;
+      if(inBlock&&line==="end")break;
+      const equals=line.indexOf("=");
+      if(inBlock&&equals>=0){
+        const key=/^\w+/.exec(line);
+        check(key,err);
+        defaults.set(key[0],line.slice(equals+1).replace(/;$/,"").trim());
+      }
+    }
+  }
+  const params=args?args.split(",").map(item=>{
+    const arg=py?/^(\w+)(?:\s*:\s*(int|float))?(?:\s*=\s*(.+))?$/.exec(item.trim()):/^(\w+)$/.exec(item.trim());
+    check(arg&&arg[1]!=="varargin",err);
+    const raw=py?arg[3]:defaults.get(arg[1]);
+    check(raw===undefined||raw.length<=63&&numeric.test(raw),t("只支持数值默认值。","Only numeric literal defaults are supported."));
+    return {key:arg[1],type:arg[2]==="int"?"integer":"number",value:raw===undefined?"":raw};
+  }):[];
+  listOk(params.map(p=>p.key));listOk(outs);
+  check(py||!outs.includes("varargout"),err);
+  return {source,fn,engine,params,outs};
+}
+function buildFiles(spec,id,label,params,metrics){
+  check(/^[a-z][a-z0-9_-]{0,47}$/.test(id)&&!device(id),t("工程编号请用小写字母开头，可含数字、下划线和短横线。","Use a lowercase case ID starting with a letter. Digits, _ and - are allowed."));
+  check(label.trim()&&label.length<=120,t("请输入显示名称。","Enter a display name."));
+  const py=spec.engine==="python", entry=py?"ah_entry.py":"ah_entry.m";
+  const name=py?"ah_source.py":spec.fn+".m";
+  const manifest={id,label,engine:spec.engine,entry,parameters:{},metrics:{}};
+  check(params.length===spec.params.length&&metrics.length===spec.outs.length,t("参数数量不匹配。","Unexpected field count."));
+  for(let i=0;i<params.length;i++){
+    const p=params[i],k=spec.params[i].key;
+    const value=Number(p.value);
+    check(numeric.test(p.value)&&Number.isFinite(value)&&Math.abs(value)<=Number.MAX_SAFE_INTEGER&&
+      !(value===0&&/[1-9]/.test(p.value.split(/[eE]/)[0]))&&
+      (p.type==="number"||p.type==="integer"&&/^[+-]?\d+$/.test(p.value)&&Number.isSafeInteger(value)),
+      t("请核对默认值或整数类型","Check the numeric default or integer type")+" · "+k);
+    manifest.parameters[k]={type:p.type,default:value,unit:p.unit.trim()};
+  }
+  listOk(metrics.map(m=>m.key));
+  for(const m of metrics)manifest.metrics[m.key]={unit:m.unit.trim()};
+  const names=metrics.map(m=>m.key);
+  let wrapper;
+  if(py){
+    wrapper=[
+      "import json, platform",
+      "from pathlib import Path",
+      "import ah_source",
+      "",
+      "p = json.loads(Path('input.json').read_text(encoding='ascii'))",
+      "fn = getattr(ah_source, '"+spec.fn+"')",
+      "result = fn("+spec.params.map(p=>"p['"+p.key+"']").join(", ")+")",
+      "outputs = "+JSON.stringify(names),
+      "values = result if isinstance(result, tuple) else (result,)",
+      "if len(outputs) != len(values) or any(type(x) not in (int, float) for x in values):",
+      "    raise ValueError('Expected numeric scalar outputs matching case.json')",
+      "data = {'version': platform.python_version(), 'metrics': dict(zip(outputs, values))}",
+      "Path('result.json').write_text(json.dumps(data, allow_nan=False), encoding='utf-8')",""
+    ].join("\n");
+  }else{
+    const vars=metrics.map((m,i)=>"ahValue"+i);
+    wrapper=[
+      "function ah_entry",
+      "assert(strcmpi(which('"+spec.fn+"'),fullfile(pwd,'"+name+"')), 'Unexpected source file');",
+      "ahArgs = jsondecode(fileread('input.json'));",
+      "["+vars.join(", ")+"] = feval('"+spec.fn+"'"+spec.params.map(p=>", ahArgs.('"+p.key+"')").join("")+");",
+      ...vars.map(v=>"assert(isnumeric("+v+") && isreal("+v+") && isscalar("+v+") && isfinite("+v+"), 'Expected finite scalar');"),
+      "ahResult = struct('version', version(), 'metrics', struct("+names.map((n,i)=>"'"+n+"', double("+vars[i]+")").join(", ")+"));",
+      "ahFile = fopen('result.json','w');",
+      "assert(ahFile >= 0);",
+      "fprintf(ahFile,'%s',jsonencode(ahResult));",
+      "assert(fclose(ahFile)==0);",
+      "end",""
+    ].join("\n");
+  }
+  const json=JSON.stringify(manifest,null,2)+"\n";
+  check(new TextEncoder().encode(json).length<=65536,t("工程定义超过 64 KiB，请精简单位或字段。","Manifest exceeds 64 KiB. Shorten units or fields."));
+  return {"case.json":json,[entry]:wrapper,[name]:spec.source};
+}
+// Small, store-only ZIP. Entry names are fixed by the generator, never taken from upload paths.
+function zip(files){
+  const words=(...values)=>new Uint8Array(values.flatMap(x=>[x,x>>>8]));
+  const uint32=n=>words(n,n>>>16);
+  const enc=new TextEncoder(),local=[],central=[];
+  let offset=0,bytes=0;
+  for(const [name,source] of Object.entries(files)){
+    const filename=enc.encode(name),data=enc.encode(source);
+    let crc=-1;
+    for(const b of data){
+      crc^=b;
+      for(let j=0;j<8;j++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+    }
+    const header=[words(20,0x800,0,0,33),uint32(~crc),uint32(data.length),uint32(data.length),words(filename.length,0)];
+    local.push(uint32(0x04034b50),...header,filename,data);
+    central.push(uint32(0x02014b50),words(20),...header,words(0,0,0),uint32(0),uint32(offset),filename);
+    offset+=30+filename.length+data.length;
+    bytes+=46+filename.length;
+  }
+  const n=Object.keys(files).length;
+  return new Blob([...local,...central,uint32(0x06054b50),words(0,0,n,n),uint32(bytes),uint32(offset),words(0)],{type:"application/zip"});
+}
+const byId=id=>document.getElementById(id);
+const tag=(kind,text)=>{
+  const el=document.createElement(kind);
+  if(text!==undefined)el.textContent=text;
+  return el;
+};
+function field(row,label,value,max=63,types=null){
+  const wrap=tag("label",label),input=tag(types?"select":"input");
+  if(types)for(const [v,s] of types)input.append(new Option(s,v));
+  else input.maxLength=max;
+  input.value=value;
+  wrap.append(input);row.append(wrap);return input;
+}
+let spec=null,params=[],metrics=[],revision=0;
+function loadSource(filename,source,engine){
+  spec=parseSource(source,engine);
+  byId("case").value=spec.fn.toLowerCase().slice(0,41)+"_"+(engine==="python"?"py":"m");
+  byId("label").value=spec.fn;
+  byId("name").textContent=filename;
+  byId("source").textContent=source;
+  byId("kind").textContent=(engine==="python"?"Python":"MATLAB")+" · "+spec.fn;
+  byId("params").replaceChildren();
+  byId("metrics").replaceChildren();
+  if(!spec.params.length)byId("params").append(tag("small",t("无输入参数","No inputs")));
+  params=spec.params.map(p=>{
+    const row=tag("div");row.className="param";
+    row.append(tag("strong",p.key));byId("params").append(row);
+    const type=field(row,t("类型","Type"),p.type,0,[["number",t("数值","Number")],["integer",t("整数","Integer")]]);
+    const value=field(row,t("默认值","Default"),p.value);
+    value.placeholder=t("必填","Required");value.inputMode="decimal";
+    const unit=field(row,t("单位","Unit"),"");
+    return {type,value,unit};
+  });
+  metrics=spec.outs.map((name,i)=>{
+    const row=tag("div");row.className="param output";byId("metrics").append(row);
+    const key=field(row,t("指标名称","Metric")+" "+(i+1),name);
+    const unit=field(row,t("单位","Unit"),"");
+    return {key,unit};
+  });
+  byId("settings").hidden=false;
+  byId("notice").textContent="";
+  refresh();
+}
+function reset(){
+  ++revision;
+  spec=null;params=[];metrics=[];
+  byId("settings").hidden=true;byId("download").disabled=true;
+  for(const id of ["name","kind","source","bundle","command","notice","invalid"])byId(id).replaceChildren();
+  return revision;
+}
+function files(){
+  const read=row=>Object.fromEntries(Object.entries(row).map(([k,el])=>[k,el.value.trim()]));
+  return buildFiles(spec,byId("case").value.trim(),byId("label").value.trim(),params.map(read),metrics.map(read));
+}
+function refresh(){
+  byId("download").disabled=true;
+  byId("bundle").replaceChildren();byId("command").replaceChildren();
+  if(!spec)return;
+  try{
+    const contents=files();
+    const tabs=tag("div"),preview=tag("pre");
+    tabs.className="row";
+    for(const [name,text] of Object.entries(contents)){
+      const button=tag("button",name);
+      button.onclick=()=>{
+        for(const other of tabs.children)other.setAttribute("aria-pressed",String(other===button));
+        preview.textContent=text;
+      };
+      tabs.append(button);
+    }
+    byId("bundle").append(tabs,preview);
+    tabs.firstChild.click();
+    byId("command").textContent=".\\.venv\\Scripts\\python.exe -m agenthub.casebook register .\\"+byId("case").value.trim();
+    byId("invalid").textContent="";
+    byId("download").disabled=false;
+  }catch(e){byId("invalid").textContent=e.message}
+}
+async function choose(list){
+  const token=reset();
+  try{
+    check(list.length===1,t("请只选择一个文件。","Choose a single file."));
+    const file=list[0];
+    check(/\.(py|m)$/i.test(file.name)&&file.size<=1048576,t("请选择 1 MiB 以内的 .py 或 .m 文件。","Choose a .py or .m file up to 1 MiB."));
+    const bytes=await file.arrayBuffer();
+    if(token!==revision)return;
+    const source=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
+    check(!source.includes("\0"),t("请选择 UTF-8 文本文件。","Choose a UTF-8 text file."));
+    loadSource(file.name,source,/\.py$/i.test(file.name)?"python":"matlab");
+  }catch(e){if(token===revision)byId("notice").textContent=e.message}
+}
+function example(engine){
+  reset();
+  loadSource(engine==="python"?"rectangle.py":"rectangle_stats.m",examples[engine],engine);
+}
+if(I18N.lang==="en"){
+  document.title="Import a case";
+  document.querySelectorAll("[data-en]").forEach(n=>n.textContent=n.dataset.en);
+}
+byId("lang").hidden=new URLSearchParams(location.search).has("embed");
+byId("python").onclick=()=>example("python");
+byId("matlab").onclick=()=>example("matlab");
+byId("settings").oninput=refresh;
+byId("settings").onsubmit=e=>e.preventDefault();
+const drop=byId("drop"),picker=byId("file");
+drop.onclick=()=>picker.click();
+picker.onchange=()=>{choose([...picker.files]);picker.value=""};
+drop.ondragover=e=>{e.preventDefault();drop.classList.add("over")};
+drop.ondragleave=()=>drop.classList.remove("over");
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");choose([...e.dataTransfer.files])};
+byId("download").onclick=()=>{
+  try{
+    const link=tag("a");
+    link.href=URL.createObjectURL(zip(files()));
+    link.download=byId("case").value.trim()+".zip";
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  }catch(e){byId("invalid").textContent=e.message}
+};
+example("python");
+</script>
+</body>
+</html>

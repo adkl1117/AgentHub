@@ -1,0 +1,17 @@
+{
+  "id": "thermal",
+  "label": "温度序列拟合",
+  "engine": "python",
+  "entry": "solve.py",
+  "parameters": {
+    "gain": {"label": "标定增益", "type": "number", "default": 1, "min": 0.01, "max": 10},
+    "offset": {"label": "标定偏移", "unit": "°C", "type": "number", "default": 0, "min": -100, "max": 100},
+    "horizon": {"label": "预测时刻", "unit": "s", "type": "number", "default": 10, "min": 0, "max": 1000}
+  },
+  "files": {"series": ["warm.csv", "cool.csv"]},
+  "metrics": {
+    "prediction": {"label": "预测温度", "unit": "°C"},
+    "rate": {"label": "温变率", "unit": "°C/s"}
+  },
+  "artifacts": ["fit.csv"]
+}

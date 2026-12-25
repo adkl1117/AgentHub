@@ -186,7 +186,43 @@
   .co-member { margin: 6px 0 0 12px; border-left: 2px solid var(--line); padding-left: 8px; }
   .co-text { white-space: pre-wrap; max-height: 220px; overflow: auto; }
   #collab a { color: var(--warn); }
-  @media(max-width: 760px) { .co-stage { display: block; } }
+  #co-form { grid-template-columns: minmax(0, 1fr); }
+  .co-policy { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); gap: 10px; align-items: end; }
+  .co-options { display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap; }
+  #co-form .co-options label { display: flex; align-items: center; color: var(--ink); }
+  #collab .co-options input { width: auto; margin: 0 4px 0 0; }
+  .co-round { border-top: 1px solid var(--line); margin: 8px 0; padding-top: 8px; }
+  .co-round .co-text { margin-top: 4px; }
+  .co-round .response { margin-block: 4px; padding-left: 8px; border-left: 2px solid var(--line); }
+  #co-form .btn2 { background: var(--panel); color: var(--ink); }
+  .co-plan { border-inline-start: 3px solid var(--codex); border-radius: 4px; background: var(--bg); padding: 8px 12px; margin-block: 8px; }
+  .co-plan ul { margin: 4px 0; padding-inline-start: 16px; }
+  .co-budget { display: grid; gap: 4px; margin: 8px 0; max-width: 340px; }
+  .co-budget input, .qa-tools select, .qa-tools input[type=search] { background: var(--bg); color: var(--ink);
+    padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; max-width: 100%; }
+  #quality { overflow-wrap: anywhere; }
+  .qa-tools { display: flex; gap: 8px 14px; align-items: center; flex-wrap: wrap; font-size: 13px; font-weight: normal; }
+  .qa-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; margin: 12px 0 16px; }
+  .qa-metrics .stat { background: var(--bg); min-width: 0; padding: 9px 12px; }
+  #quality h3 { font-size: 14px; margin: 0; }
+  #quality .qa-table { overflow-x: auto; margin: 8px 0; }
+  #quality td { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #quality td .model-tag { white-space: nowrap; }
+  #quality th:not(:first-child), #quality td:not(:first-child) { text-align: right; }
+  #quality .qa-entry { border-top: 1px solid var(--line); }
+  #quality summary { cursor: pointer; padding: 10px 0; }
+  #quality summary .q { display: block; margin-inline-start: 16px; }
+  #quality .qa-entry > div, #quality form { margin: 0 0 12px 16px; }
+  #quality form { max-width: 720px; }
+  #quality form textarea { min-height: 60px; }
+  #quality button:disabled { opacity: .6; cursor: wait; }
+  #quality .st-rejected { color: var(--bad); }
+  @media(max-width: 760px) {
+    .co-stage { display: block; }
+    main { grid-template-columns: minmax(0,1fr); padding: 12px 10px; }
+    section { padding: 12px; }
+    .qa-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  }
   /* 待你决定 */
   .decide-head { display: flex; align-items: center; gap: 10px; }
   .decide-head .sp { flex: 1; }
@@ -280,15 +316,62 @@
           <label>标题<input name="title" required maxlength="200" translate="no"></label>
           <label>工作目录（绝对路径）<input name="cwd" required translate="no"></label>
         </div>
-        <label>目标<textarea name="goal" required translate="no"></textarea></label>
+        <label>目标<textarea name="goal" required maxlength="8000" translate="no"></textarea></label>
         <div id="co-preview" class="co-grid"></div>
         <details id="co-editor"><summary>编辑角色（JSON）</summary>
           <textarea id="co-json" class="mono" rows="10" translate="no" spellcheck="false"></textarea>
         </details>
-        <div><button disabled>发起项目</button> <span class="msg2" role="status"></span></div>
+        <div class="co-policy">
+          <label>调度模式<select id="co-mode">
+            <option value="economy">节约</option><option value="balanced" selected>均衡</option><option value="performance">性能优先</option>
+          </select></label>
+          <label>复杂度<select id="co-complexity">
+            <option value="simple">简单</option><option value="medium" selected>中等</option><option value="complex">复杂</option>
+          </select></label>
+          <label>并发上限<input id="co-limit" type="number" min="1" max="5" step="1" value="3" required></label>
+          <label>项目优先级<input id="co-priority" type="number" min="1" max="9" step="1" value="5" required></label>
+          <label>Token 预算（0 为不限）<input id="co-budget" type="number" min="0" max="9007199254740991" step="1" value="0" required></label>
+        </div>
+        <span class="q">按已报告用量控制后续派发，运行中的调用仍可能超支。</span>
+        <div class="co-options">
+          <label><input type="checkbox" id="co-reuse" checked>允许返工续跑</label>
+          <label><input type="checkbox" id="co-node-review" aria-describedby="co-review-help">逐节点审查</label>
+        </div>
+        <span class="q" id="co-review-help">每个节点完成后，由独立的只读 Codex 审查，推理强度提高一级，已达 xhigh 时保持同级。执行方可逐项采纳或拒绝意见并说明理由。最多审查两轮，只有审查者能放行。</span>
+        <div id="co-plan" role="status"></div>
+        <div class="co-row">
+          <button type="button" class="btn2" id="co-simulate" disabled>预览调度</button>
+          <button type="submit" id="co-launch" disabled>发起项目</button>
+          <span class="msg2" role="status"></span>
+        </div>
       </form>
     </details>
     <div id="co-list"></div>
+  </section>
+  <section class="wide" data-view="quality" id="quality">
+    <h2 class="call-heading">评测与验收
+      <span class="qa-tools">
+        <select id="qa-days" aria-label="统计时间">
+          <option value="1">近 1 天</option><option value="7">近 7 天</option>
+          <option value="30" selected>近 30 天</option><option value="90">近 90 天</option>
+        </select>
+        <button type="button" id="qa-refresh" class="btn2">刷新</button>
+      </span>
+    </h2>
+    <div id="qa-status" role="status"></div>
+    <div id="qa-stats" class="qa-metrics"></div>
+    <h3>平台、模型与思考强度</h3>
+    <div id="qa-groups" class="qa-table" tabindex="0"></div>
+    <p class="q">首次通过率只看已验收原始调用的首个决定。单次通过用量为组内总 token 除以通过数，用量不全或无通过时显示横线。各平台缓存统计口径可能不同。</p>
+    <div class="call-heading">
+      <h3>最近调用</h3>
+      <div class="qa-tools">
+        <label><input id="qa-pending" type="checkbox">只看待验收</label>
+        <input type="search" id="qa-search" placeholder="按编号、职责或模型搜索" aria-label="查找调用">
+      </div>
+    </div>
+    <p class="q">最多展示最近 100 条。展开已完成的调用可记录验收结论，退回不会自动派活。</p>
+    <div id="qa-recent"></div>
   </section>
   <section class="wide" data-view="release">
     <h2>发布与推送 <span class="mono">（全部在本地；「推送到云端」要连点两次才执行）</span></h2>
@@ -324,7 +407,7 @@
     <div id="costs"></div>
   </section>
   <section class="wide" data-view="agents">
-    <h2 class="call-heading">已完成的调用
+    <h2 class="call-heading">已结束调用
       <span class="filter"><input id="q" placeholder="按职责、平台、agent、模型或思考强度过滤"></span>
     </h2>
     <div id="calls"></div>
@@ -332,7 +415,7 @@
 </main>
 <script src="/static/i18n.js"></script>
 <script>
-// 嵌在左侧边栏界面里时：只显示一个视图（?embed=1&view=decide|tickets|agents|release）
+// 嵌入侧边栏时只显示指定视图。
 (() => {
   const q = new URLSearchParams(location.search);
   if (!q.get("embed")) return;
@@ -666,6 +749,133 @@ const co = id => document.getElementById("co-" + id);
 const coForm = co("form"), coSelect = co("template"), coJSON = co("json");
 let catalog, originalRoles, loadingCatalog = false;
 const rawText = value => `<span translate="no">${esc(value)}</span>`;
+const numberText = n => Number.isFinite(n) ? n.toLocaleString(I18N.loc, { maximumFractionDigits: 2 }) : "—";
+const qa = id => document.getElementById("qa-" + id);
+const decisions = { accepted: "验收通过", changes: "退回修改", rejected: "不接受" };
+const firstRate = r => r.first_pass_rate == null ? "—" : numberText(r.first_pass_rate * 100) + "%";
+const qaDrafts = new Map();
+let qualityData, qualitySeq = 0, qualitySaving = false;
+
+function qualityEntry(c, expanded) {
+  const key = c.call_id, draft = qaDrafts.get(key);
+  const decision = draft?.decision ?? c.decision;
+  const note = draft?.note ?? c.note ?? "";
+  const status = c.status === "done" ? `<span class="tag st-${esc(c.decision)}">${esc(decisions[c.decision] || "待验收")}</span>` : tag(c.status);
+  const options = Object.entries(decisions).map(([v, label]) =>
+    `<option value="${v}" ${decision === v ? "selected" : ""}>${label}</option>`).join("");
+  return `<details class="qa-entry" data-id="${esc(key)}" ${expanded ? "open" : ""}>
+    <summary>${status} ${rawText(c.responsibility)}
+      <span class="q">${rawText(key)} · ${rawText(pname(c.platform))} ${modelTag(c, true)} · ${numberText(c.tokens)} token ${c.tokens_partial ? '<span class="st-failed">用量不全</span>' : ""} · ${numberText(c.seconds)} s · ${esc(t(c.started_at))}</span>
+    </summary>
+    ${c.prior_call_id ? `<div class="q"><span>前次调用</span> ${rawText(c.prior_call_id)} · <span>返工次数</span> ${numberText(c.reworks)}</div>` : ""}
+    ${c.summary ? `<div class="co-text" translate="no">${esc(c.summary)}</div>` : ""}
+    ${c.accepted_at ? `<div class="q"><span>上次验收</span> ${rawText(c.by)} · ${esc(t(c.accepted_at))} ${rawText(c.note)}
+      <button type="button" class="btn2" data-history>验收历史</button><div role="status"></div></div>` : ""}
+    ${c.status === "done" ? `<form class="ev" data-call="${esc(key)}">
+      <label>验收结论<select name="decision" required><option value="">选择结论</option>${options}</select></label>
+      <label>意见（退回或不接受时必填）<textarea name="note" maxlength="1000" translate="no">${esc(note)}</textarea></label>
+      <div><button type="submit">保存验收</button> <span class="msg2 st-failed" role="status"></span></div>
+    </form>` : ""}
+  </details>`;
+}
+function renderRecent() {
+  if (!qualityData) return;
+  const list = qa("recent"), filter = qa("search").value.trim().toLowerCase();
+  const open = new Set([...list.querySelectorAll("details[open]")].map(d => d.dataset.id));
+  const calls = qualityData.recent.filter(c => (!qa("pending").checked || (c.status === "done" && c.decision === "pending"))
+    && [c.call_id, c.responsibility, c.platform, c.model, c.effort, c.prior_call_id].some(v => String(v ?? "").toLowerCase().includes(filter)));
+  list.innerHTML = calls.map(c => qualityEntry(c, open.has(c.call_id))).join("") || '<div class="empty">没有匹配的调用</div>';
+}
+function renderQuality(data) {
+  const s = data.summary;
+  qa("stats").innerHTML = [
+    ["已结束调用", numberText(s.calls)], ["待验收", numberText(s.pending)], ["验收通过", numberText(s.accepted)],
+    ["首次通过率", firstRate(s)], ["返工次数", numberText(s.reworks)], ["已知用量", numberText(s.tokens)],
+    ["用量缺失", numberText(s.missing_tokens)], ["单次通过用量", numberText(s.tokens_per_accepted)]
+  ].map(([label, value]) => `<div class="stat"><span>${label}</span><b>${value}</b></div>`).join("");
+  qa("groups").innerHTML = !data.groups.length ? '<div class="empty">这段时间没有可统计的调用</div>' :
+    `<table><thead><tr><th>平台</th><th>调用</th><th>已完成</th><th>待验收</th><th>验收通过</th><th>退回</th><th>不接受</th>
+      <th>首次通过率</th><th>返工次数</th><th>平均秒数</th><th>Token</th><th>用量缺失</th><th>单次通过用量</th></tr></thead>
+      <tbody>${data.groups.map(g => `<tr><td>${rawText(pname(g.platform))}<br>${modelTag(g,true)}</td>
+        ${[g.calls,g.done,g.pending,g.accepted,g.changes,g.rejected].map(n => `<td>${numberText(n)}</td>`).join("")}
+        <td>${firstRate(g)}</td>
+        ${[g.reworks,g.avg_seconds,g.tokens,g.missing_tokens,g.tokens_per_accepted].map(n => `<td>${numberText(n)}</td>`).join("")}
+        </tr>`).join("")}</tbody></table>`;
+  renderRecent();
+}
+async function loadQuality(saved = false) {
+  if (document.getElementById("quality").classList.contains("off")) return;
+  const seq = ++qualitySeq, status = qa("status");
+  qa("refresh").disabled = true;
+  try {
+    const r = await fetch("/api/quality?days=" + encodeURIComponent(qa("days").value), { cache: "no-store" });
+    if (r.status === 404) throw new Error("需要重启 AgentHub");
+    const data = await r.json();
+    if (seq !== qualitySeq) return;
+    if (!r.ok || data.error) throw new Error(data.error || "请求失败");
+    qualityData = data;
+    renderQuality(data);
+    status.className = "st-pass";
+    status.textContent = saved ? "验收已保存" : "";
+  } catch (e) {
+    if (seq !== qualitySeq) return;
+    status.className = "st-failed";
+    status.textContent = saved ? I18N.t("验收已保存，刷新失败") : e.message;
+    if (qualityData) qa("days").value = String(qualityData.days);
+  } finally { if (seq === qualitySeq) qa("refresh").disabled = false; }
+}
+qa("recent").addEventListener("click", async e => {
+  const b = e.target.closest("[data-history]");
+  if (!b) return;
+  const out = b.nextElementSibling;
+  if (out.children.length) { out.hidden = !out.hidden; return; }
+  b.disabled = true;
+  try {
+    const key = b.closest(".qa-entry").dataset.id;
+    const r = await fetch("/api/calls/" + encodeURIComponent(key) + "/acceptance", { cache: "no-store" });
+    const data = await r.json();
+    if (!r.ok || data.error) throw new Error(data.error || "请求失败");
+    out.innerHTML = data.history.map(h => `<div>${esc(t(h.at))} · ${rawText(h.by)}
+      <b>${esc(decisions[h.decision] || h.decision)}</b> ${rawText(h.note)}</div>`).join("");
+  } catch (err) { out.textContent = err.message; }
+  finally { b.disabled = false; }
+});
+qa("recent").addEventListener("input", e => {
+  const f = e.target.form;
+  if (f) qaDrafts.set(f.dataset.call, Object.fromEntries(new FormData(f)));
+});
+qa("recent").addEventListener("submit", async e => {
+  e.preventDefault();
+  if (qualitySaving) return;
+  const f = e.target, key = f.dataset.call, decision = f.elements.decision.value;
+  const note = f.elements.note.value.trim(), msg = f.querySelector(".msg2");
+  if (decision !== "accepted" && !note) {
+    msg.textContent = "请填写退回或不接受的原因";
+    f.elements.note.focus();
+    return;
+  }
+  qualitySaving = true;
+  ++qualitySeq;
+  qa("days").disabled = qa("refresh").disabled = qa("pending").disabled = qa("search").disabled = true;
+  f.querySelectorAll("button,textarea,select").forEach(el => el.disabled = true);
+  msg.textContent = "";
+  try {
+    const r = await post("/api/calls/" + encodeURIComponent(key) + "/acceptance", { decision, note });
+    if (r.error) throw new Error(r.error);
+    qaDrafts.delete(key);
+    await loadQuality(true);
+  } catch (err) {
+    msg.textContent = err.message;
+  } finally {
+    f.querySelectorAll("button,textarea,select").forEach(el => el.disabled = false);
+    qualitySaving = false;
+    qa("days").disabled = qa("refresh").disabled = qa("pending").disabled = qa("search").disabled = false;
+  }
+});
+qa("pending").onchange = qa("search").oninput = renderRecent;
+qa("refresh").onclick = qa("days").onchange = () => loadQuality();
+loadQuality();
+
 function coSummary(summary) {
   return summary ? `<details><summary>摘要</summary><div class="co-text" translate="no">${esc(summary)}</div></details>` : "";
 }
@@ -673,24 +883,73 @@ function coTeam(members) {
   return (members || []).map(m => `<div class="co-member">${rawText(m.name)} ${rawText(m.responsibility)}
     ${m.status ? tag(m.status) : ""} ${modelTag(m)} ${rawText(m.agent_id)} ${coSummary(m.summary)}</div>`).join("");
 }
+function coChecks(r) {
+  const report = r.scope_report;
+  const warnings = [];
+  if (report?.outside) warnings.push(`<span>受保护目录疑似越界</span> ${numberText(report.outside)}`);
+  if (report?.complete === false) warnings.push("<span>检查不完整</span>");
+  if (report?.wide_scope) warnings.push("<span>授权覆盖整个目录</span>");
+  if (report?.shared) warnings.push(`<span>归属未定</span> ${numberText(report.shared)}`);
+  for (const [label, issues] of [["越界改动", r.scope_violations], ["编码异常", r.encoding_issues]]) {
+    if (Array.isArray(issues) && issues.length) {
+      const paths = issues.map(x => typeof x === "string" ? x : JSON.stringify(x));
+      warnings.push(`<span>${label}</span> ${rawText(paths.join(", "))}`);
+    }
+  }
+  const check = r.scope_check === "skipped(非 git 仓库)" ? I18N.t(r.scope_check) : r.scope_check;
+  return `${check ? `<div class="q"><span>范围检查</span> ${rawText(check)}</div>` : ""}
+    ${warnings.length ? `<div class="st-failed">${warnings.join("<br>")}</div>` : ""}`;
+}
+function coReview(r) {
+  const rounds = Array.isArray(r.review_history) ? r.review_history : [];
+  return `${r.review_of ? `<div class="q"><span>审查目标</span> ${rawText(r.review_of)}</div>` : ""}
+    ${rounds.map(h => `<div class="co-round">
+      <div class="co-row"><b><span>审查轮次</span> ${numberText(h.round)}</b>
+        ${h.verdict === "invalid" ? '<span class="tag st-failed">无有效结论</span>' : tag(h.verdict)}
+        ${modelTag({effort:h.effort})}</div>
+      <div class="q"><span>审查调用</span> ${rawText(h.call_id)}</div>
+      ${h.target_call_id ? `<div class="q"><span>交付调用</span> ${rawText(h.target_call_id)}</div>` : ""}
+      <div class="co-text" translate="no">${esc(h.feedback)}</div>
+      ${h.response_call_id ? `<div class="q"><span>回应调用</span> ${rawText(h.response_call_id)}</div>` : ""}
+      ${(h.responses || []).map(a => `<div class="response"><span>意见</span> S${numberText(a.id)}
+        <b>${a.decision === "accept" ? "采纳意见" : "拒绝意见"}</b>
+        <div class="co-text" translate="no">${esc(a.reason)}</div></div>`).join("")}
+    </div>`).join("")}
+    ${r.review_block ? `<div class="st-failed"><b>停止原因</b> ${esc(r.review_block)}</div>` : ""}`;
+}
+function coUnapproved(project) {
+  return project.roles.some(r => r.review_block) ||
+    (project.plan?.node_review && project.status === "interrupted" &&
+      project.roles.some(r => r.review_of && r.status === "interrupted" && r.attempts >= 2)) ||
+    (project.plan?.node_review && project.status === "need_human" && !project.plan.budget_blocked);
+}
 function coRole(r, project, approvals) {
   const deps = [...new Set([...(r.depends_on || []), r.review_of].filter(Boolean))];
   const waiting = r.status === "waiting_for_parent";
   const unavailable = !project && !catalog.platforms.includes(r.platform);
+  const reviewStopped = project && coUnapproved(project);
   return `<div class="card c-${esc(r.platform)}" data-role="${esc(r.name)}">
     <div class="co-row">${avatar(r)} <b>${rawText(r.name)}</b> ${rawText(pname(r.platform))}
       ${unavailable ? '<span class="st-failed">平台不可用</span>' : ""}
       ${!project && r.team?.length && !catalog.team_platforms.includes(r.platform) ? '<span class="st-failed">平台不支持小队</span>' : ""}
       ${r.status ? tag(waiting && !project?.external ? "awaiting_console" : r.status) : ""}
       ${r.verdict ? tag(r.verdict) : ""} ${modelTag(r)}</div>
-    <div translate="no">${esc(r.responsibility)}</div>
+    ${r.review_of && r.responsibility === "独立审查 " + r.review_of
+      ? `<div><span>独立审查</span> ${rawText(r.review_of)}</div>`
+      : `<div translate="no">${esc(r.responsibility)}</div>`}
     <div class="q"><span>${r.write ? "可写" : "只读"}</span> ${deps.length ? ` · <span>依赖</span> ${rawText(deps.join(", "))}` : ""}
-      ${project ? ` · <span>轮次</span> ${esc(r.attempts || 0)}` : ""}</div>
+      ${project ? ` · <span>轮次</span> ${esc(r.attempts || 0)} · <span>返工次数</span> ${numberText(r.reworks ?? 0)}` : ""}</div>
+    ${project && (r.call_id || r.call_ids?.length) ? `<div class="q">
+      ${rawText(r.call_ids?.length ? r.call_ids.join(" → ") : r.call_id)}<br>
+      <span>角色累计用量</span> ${numberText(r.tokens)} token
+      ${r.missing_tokens ? ` · <span class="st-failed">用量缺失</span> ${numberText(r.missing_tokens)}` : ""}
+    </div>` : ""}
+    ${project ? coChecks(r) + coReview(r) : ""}
     ${coTeam(r.team)} ${coSummary(r.summary)}
-    ${approvals?.has(r.call_id) ? '<a href="#decide-sec" data-approval>等你批准写入</a>' : ""}
-    ${waiting ? `<div class="ask" translate="no">${esc(r.question)}</div>${project?.external ? "由上级 agent 答复" :
+    ${!reviewStopped && approvals?.has(r.call_id) ? '<a href="#decide-sec" data-approval>等你批准写入</a>' : ""}
+    ${waiting && !reviewStopped ? `<div class="ask" translate="no">${esc(r.question)}</div>${project?.external ? "由上级 agent 答复" :
       '<textarea placeholder="输入答复"></textarea><div class="acts"><button data-op="answer">发送答复</button></div>'}` : ""}
-    ${project && r.status === "need_human" ? '<div class="acts"><button data-op="accept">接受现状</button></div>' : ""}
+    ${project && r.status === "need_human" && !project.plan?.budget_blocked && !project.plan?.node_review && !reviewStopped ? '<div class="acts"><button data-op="accept">接受现状</button></div>' : ""}
   </div>`;
 }
 function editedRoles() {
@@ -729,15 +988,56 @@ async function loadCatalog() {
     coSelect.innerHTML = keys.map(k => `<option translate="no" value="${esc(k)}">${esc(I18N.t(catalog.templates[k].title || k))}</option>`).join("") +
       '<option value="">自定义角色</option>';
     selectTemplate();
-    coSelect.disabled = coForm.querySelector("button").disabled = false;
+    coSelect.disabled = co("launch").disabled = co("simulate").disabled = false;
     co("warning").textContent = "";
   } catch (e) { co("warning").textContent = e.message; }
   finally { loadingCatalog = false; }
 }
-coForm.onsubmit = async e => {
-  e.preventDefault();
-  const msg = coForm.querySelector(".msg2"), button = coForm.querySelector("button");
+function coPlan(plan) {
+  if (!plan) return "";
+  const modes = { economy: "节约", balanced: "均衡", performance: "性能优先" };
+  const levels = { simple: "简单", medium: "中等", complex: "复杂" };
+  const budget = plan.token_budget ? numberText(plan.token_budget) : "<span>不限</span>";
+  return `<div class="co-plan"><div class="co-row">
+    <b><span>调度并发</span> ${numberText(plan.concurrency)}</b>
+    <span>项目优先级</span> ${numberText(plan.priority ?? 5)}
+    <span>${esc(modes[plan.mode] || plan.mode)}</span> · <span>${esc(levels[plan.complexity] || plan.complexity)}</span>
+    ${plan.model || plan.effort ? `<span>Codex 默认</span> ${modelTag(plan)}` : ""}
+    <span>${plan.reuse_session === false ? "返工时新建会话" : "允许返工续跑"}</span>
+    ${plan.node_review ? '<b>逐节点审查</b>' : ""}</div>
+    <div><span>已用 / 预算</span> ${numberText(plan.tokens_used ?? 0)} / ${budget} token
+      ${plan.missing_tokens ? ` · <span class="st-failed">用量缺失</span> ${numberText(plan.missing_tokens)}` : ""}
+      ${plan.estimate && plan.token_budget ? ` · <span>单次用量估计</span> ${numberText(plan.estimate)} token` : ""}</div>
+    ${plan.roles?.length ? plan.roles.map(r => `<div class="co-row">${rawText(r.name)}
+      ${r.review_of ? `<span>审查目标</span> ${rawText(r.review_of)}` : ""}
+      ${rawText(pname(r.platform))} ${modelTag(r)}</div>`).join("") : ""}
+    ${plan.reasons?.length ? `<ul class="q">${plan.reasons.map(reason => `<li>${esc(reason)}</li>`).join("")}</ul>` : ""}
+  </div>`;
+}
+let coRevision = 0;
+coForm.addEventListener("input", () => {
+  coRevision++;
+  co("plan").textContent = "";
+  coForm.querySelector(".msg2").textContent = "";
+});
+async function submitProject(preview) {
+  if (co("launch").disabled) return;
+  if (preview ? ![coForm.elements.cwd, co("limit"), co("budget")].every(f => f.reportValidity()) : !coForm.reportValidity()) return;
+  const msg = coForm.querySelector(".msg2"), revision = coRevision;
   const body = Object.fromEntries(new FormData(coForm));
+  body.policy = { mode: co("mode").value, complexity: co("complexity").value,
+    max_concurrent: co("limit").valueAsNumber, token_budget: co("budget").valueAsNumber,
+    reuse_session: co("reuse").checked };
+  if (co("node-review").checked) body.policy.node_review = true;
+  if (co("priority").valueAsNumber !== undefined && co("priority").valueAsNumber !== 5) {
+    if (!co("priority").reportValidity()) return;
+    body.policy.priority = co("priority").valueAsNumber;
+  }
+  if (!Number.isSafeInteger(body.policy.token_budget)) {
+    msg.textContent = "预算必须为非负安全整数";
+    co("budget").focus();
+    return;
+  }
   body.cwd = body.cwd.trim();
   if (!/^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\/)/i.test(body.cwd)) {
     msg.textContent = "请填写工作目录的绝对路径";
@@ -749,15 +1049,22 @@ coForm.onsubmit = async e => {
     try { body.roles = editedRoles(); }
     catch { co("editor").open = true; msg.textContent = "请填写有效的角色 JSON 数组"; return; }
   }
-  button.disabled = true;
+  co("launch").disabled = co("simulate").disabled = true;
+  co("plan").textContent = "";
   msg.textContent = "";
   try {
-    await coRequest("", body);
+    const result = await coRequest(preview ? "/preview" : "", body);
+    if (preview) {
+      if (revision === coRevision) co("plan").innerHTML = coPlan(result);
+      return;
+    }
     msg.innerHTML = '项目已发起。需要写文件时，请到<a href="#decide-sec" data-approval>待你决定</a>批准。';
     await tick();
-  } catch (err) { msg.textContent = err.message; }
-  finally { button.disabled = false; }
-};
+  } catch (err) { if (!preview || revision === coRevision) msg.textContent = err.message; }
+  finally { co("launch").disabled = co("simulate").disabled = false; }
+}
+coForm.onsubmit = e => { e.preventDefault(); submitProject(false); };
+co("simulate").onclick = () => submitProject(true);
 
 // 每轮取出依赖已经满足的角色；异常数据也要能显示。
 function coColumns(project, approvals) {
@@ -772,17 +1079,31 @@ function coColumns(project, approvals) {
   return html;
 }
 function coProject(p, approvals) {
+  const unapproved = coUnapproved(p);
+  const paused = !unapproved && p.status === "need_human" && p.plan?.budget_blocked;
+  const cancel = '<button data-op="cancel">取消</button>';
+  const handoff = `<a target="_top" href="/#handoff?project=${encodeURIComponent(p.project_id)}">${p.status === "interrupted" ? "查看交接与恢复预览" : "项目交接"}</a>`;
   const actions = {
-    running: '<button data-op="cancel">取消</button>',
-    need_human: '<button data-op="rework">带意见返工</button><button data-op="retry">重跑审查</button>',
-    failed: '<button data-op="retry">重试</button>', interrupted: '<button data-op="retry">重试</button>'
+    running: cancel,
+    need_human: paused ? '<button class="primary" data-op="budget">提高预算并继续</button>' + cancel :
+      '<button data-op="rework">带意见返工</button><button data-op="retry">重跑审查</button>',
+    failed: '<button data-op="retry">重试</button>', interrupted: handoff
   };
-  return `<summary>${rawText(p.title)} ${tag(p.status)} <span class="q">${esc(t(p.updated_at))}</span></summary>
+  return `<summary>${rawText(p.title)} ${tag(p.status)}
+    ${unapproved ? '<span class="tag st-failed">节点未放行</span>' : ""}
+    <span class="q">${esc(t(p.updated_at))}</span></summary>
     <div class="q"><span>发起者</span> ${p.external ? rawText(p.caller_id) : "<span>控制台</span>"} · ${rawText(p.cwd)}</div>
+    ${p.status === "interrupted" && !unapproved ? '<div class="q">重启后，请先在项目交接中核实产物，再选择恢复方式。</div>' : handoff}
     <div class="co-text" translate="no">${esc(p.goal)}</div>
+    ${coPlan(p.plan)}
     <div class="co-stage">${coColumns(p, approvals)}</div>
-    ${p.status === "need_human" ? '<textarea placeholder="返工意见（必填）"></textarea>' : ""}
-    <div class="acts">${actions[p.status] || ""}</div><div class="err" role="status"></div>`;
+    ${unapproved ? '<p class="st-failed">节点未获审查者放行，后续工作已停止。请查看审查记录。</p>' :
+      paused ? `<p class="st-need_human">${p.plan.missing_tokens > (p.plan.ack_missing || 0)
+      ? "用量记录不完整，确认后提高预算以继续。" : "预算已用尽，后续派发已暂停。"}</p>
+      <label class="co-budget">新的总预算（token）
+        <input type="number" step="1" min="${Math.max(p.plan.token_budget, p.plan.tokens_used) + 1}" max="9007199254740991" required>
+      </label>` : p.status === "need_human" ? '<textarea placeholder="返工意见（必填）"></textarea>' : ""}
+    <div class="acts">${actions[p.status] ? (unapproved ? cancel : actions[p.status]) : ""}</div><div class="err" role="status"></div>`;
 }
 function renderCollab(s) {
   if (document.getElementById("collab").classList.contains("off")) return;
@@ -805,25 +1126,25 @@ function renderCollab(s) {
       el = document.createElement("details");
       el.className = "co-project card";
       el.dataset.id = p.project_id;
-      el.open = !["done", "cancelled", "failed", "interrupted"].includes(p.status);
+      el.open = !["done", "cancelled", "failed"].includes(p.status);
       list.insertBefore(el, previous ? previous.nextSibling : list.firstChild);
     }
     previous = el;
     const key = JSON.stringify([p, p.roles.map(r => approvals.has(r.call_id))]);
-    if (el.renderKey === key || el.busy || el.arm || el.querySelector("textarea:focus")) continue;
+    if (el.renderKey === key || el.busy || el.arm || (!coUnapproved(p) && el.querySelector("textarea:focus,input:focus"))) continue;
     const drafts = new Map(), expanded = new Set();
     const focused = document.activeElement;
     const focusIndex = [...el.querySelectorAll("summary,button")].indexOf(focused);
     const scroll = el.querySelector(".co-stage")?.scrollLeft || 0;
-    const fieldKey = field => field.closest("[data-role]")?.dataset.role || "";
-    el.querySelectorAll("textarea").forEach(f => drafts.set(fieldKey(f), f.value));
+    const fieldKey = field => field.tagName + ":" + (field.closest("[data-role]")?.dataset.role || "");
+    el.querySelectorAll("textarea,input").forEach(f => drafts.set(fieldKey(f), f.value));
     el.querySelectorAll("[data-role]").forEach(role => role.querySelectorAll("details").forEach((d,i) => {
       if (d.open) expanded.add(role.dataset.role + ":" + i);
     }));
     el.innerHTML = coProject(p, approvals);
     el.querySelector(".co-stage").scrollLeft = scroll;
     el.renderKey = key;
-    el.querySelectorAll("textarea").forEach(f => f.value = drafts.get(fieldKey(f)) || "");
+    el.querySelectorAll("textarea,input").forEach(f => f.value = drafts.get(fieldKey(f)) || "");
     el.querySelectorAll("[data-role]").forEach(role => role.querySelectorAll("details").forEach((d,i) => {
       d.open = expanded.has(role.dataset.role + ":" + i);
     }));
@@ -857,6 +1178,15 @@ document.getElementById("collab").addEventListener("click", async e => {
     b.classList.remove("st-failed");
   }
   if (role) body.role = role.dataset.role;
+  if (op === "budget") {
+    const field = el.querySelector(".co-budget input");
+    if (!field.checkValidity() || !Number.isSafeInteger(field.valueAsNumber)) {
+      err.textContent = "新预算必须超过原预算和已用量";
+      field.focus();
+      return;
+    }
+    body.token_budget = field.valueAsNumber;
+  }
   if (op === "answer" || op === "rework") {
     const field = (role || el).querySelector(":scope > textarea");
     if (!field.value.trim()) { err.textContent = field.placeholder; field.focus(); return; }
@@ -889,15 +1219,15 @@ function render(s) {
   renderChain(s, latestCall);
   renderChat(s, A, latestCall, callsById);
   const active = s.agents.filter(a => a.active);
-  const finishedCalls = s.calls.filter(c => c.status !== "running");
+  const finishedCalls = s.calls.filter(c => c.status !== "running" && c.status !== "waiting_for_parent");
   const done = finishedCalls.filter(c => c.status === "done").length;
   document.getElementById("stats").innerHTML = [
     [active.filter(a => a.role === "main").length, "在岗主 agent"],
     [active.filter(a => a.role === "sub").length, "在岗子 agent"],
-    [s.calls.filter(c => c.status === "running").length, "进行中的调用"],
+    [s.calls.length - finishedCalls.length, "进行中的调用"],
     [(s.tickets || []).filter(t => t.status === "need_human").length, "待你决定的工单"],
     [(s.write_requests || []).length, "待授权写权限"],
-    [finishedCalls.length ? Math.round(100 * done / finishedCalls.length) + "%" : "—", "成功率"],
+    [finishedCalls.length ? Math.round(100 * done / finishedCalls.length) + "%" : "—", "调用完成率"],
   ].map(([v, l, n]) => `<div class="stat"><b>${v}</b><span>${l}</span>${n ? `<small>${esc(n)}</small>` : ""}</div>`).join("")
     + donut((s.tokens || {})[tokRange] || {});
 
@@ -921,7 +1251,7 @@ function render(s) {
       <td>${callResponsibility(c)}</td><td>${tag(c.status)}</td><td>${dur(c.started_at, c.ended_at)}</td>
       <td class="mono">${c.tokens == null ? "—" : fmtTok(c.tokens)}</td>
       <td class="sum" translate="no">${esc(c.summary)}</td></tr>`).join("")}</table>`
-    : q ? (liveCalls.length ? "" : `<div class="empty">没有匹配的调用</div>`) : `<div class="empty">还没有已完成的调用</div>`);
+    : q ? (liveCalls.length ? "" : `<div class="empty">没有匹配的调用</div>`) : `<div class="empty">还没有已结束的调用</div>`);
 }
 
 async function tick() {

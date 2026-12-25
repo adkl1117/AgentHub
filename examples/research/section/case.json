@@ -1,0 +1,17 @@
+{
+  "id": "section",
+  "label": "矩形截面几何",
+  "engine": "freecad",
+  "entry": "solve.py",
+  "parameters": {
+    "length": {"label": "梁长", "unit": "mm", "type": "number", "default": 1000, "min": 1, "max": 100000},
+    "width": {"label": "截面宽度", "unit": "mm", "type": "number", "default": 30, "min": 1, "max": 10000},
+    "height": {"label": "截面高度", "unit": "mm", "type": "number", "default": 60, "min": 1, "max": 10000}
+  },
+  "metrics": {
+    "area": {"label": "截面积", "unit": "mm²"},
+    "inertia": {"label": "截面二次矩", "unit": "mm⁴"},
+    "volume": {"label": "体积", "unit": "mm³"}
+  },
+  "artifacts": ["section.csv"]
+}

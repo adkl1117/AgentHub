@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能科研</title>
+<style>
+  :root { color-scheme:light; --bg:#f3f7fd; --panel:#fff; --ink:#0e2340; --muted:#516782;
+    --line:#dbe5f1; --link:#1760b8; --ok:#19714b; --warn:#91520c; --bad:#b43229; }
+  @media (prefers-color-scheme:dark) {
+    :root { color-scheme:dark; --bg:#0b1220; --panel:#121b2c; --ink:#e6eefa; --muted:#a3b4cc;
+      --line:#293952; --link:#8fbffc; --ok:#64d6a5; --warn:#f6bf7c; --bad:#ff9a94; }
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; color:var(--ink); background:var(--bg); font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+  main { max-width:1420px; margin:auto; padding:16px 26px; overflow-wrap:anywhere; }
+  button, select, input, textarea { font:inherit; border:1px solid var(--line); padding:7px 10px;
+    border-radius:7px; color:var(--ink); background:var(--panel); min-width:0; }
+  input, select, textarea { width:100%; }
+  textarea { resize:vertical; }
+  button, summary { cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--link); }
+  button:disabled { opacity:.53; cursor:default; }
+  button.primary { color:var(--panel); background:var(--ink); border-color:var(--ink); }
+  h1, h2, h3, p, fieldset, dl, dd, pre { margin:0; }
+  h1 { font-size:18px; } h2 { font-size:15px; } h3, summary { font-size:13px; font-weight:600; }
+  a { color:var(--link); text-underline-offset:3px; }
+  .row, header, nav { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; }
+  header h1, .row h2, .row h3 { margin-right:auto; }
+  nav { padding-top:10px; font-size:13px; }
+  .columns { display:grid; grid-template-columns:minmax(330px,37%) minmax(0,1fr); gap:16px; }
+  .columns > *, .row > *, dd { min-width:0; }
+  section { margin-top:14px; padding:16px; border-radius:12px; background:var(--panel); border:1px solid var(--line); }
+  .sub, small, dt { color:var(--muted); font-size:12px; }
+  small { display:block; } .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  .tag { font-size:12px; padding:1px 8px; border-radius:20px; border:1px solid currentColor; }
+  fieldset { display:grid; min-width:0; gap:10px; padding:10px 0 0; border:0; }
+  label { display:grid; gap:4px; font-size:13px; min-width:0; }
+  #ra-adjustable { padding-top:4px; gap:6px; }
+  #ra-adjustable legend { padding:0; font-size:13px; font-weight:600; }
+  #ra-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); gap:5px 10px; }
+  #ra-options label { grid-template-columns:auto minmax(0,1fr); align-items:center; cursor:pointer; }
+  #ra-options input { width:16px; height:16px; margin:4px 2px; accent-color:var(--link); }
+  #ra-report-path { user-select:all; }
+  .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; align-items:end; }
+  dl { display:grid; grid-template-columns:minmax(5em,24%) minmax(0,1fr); gap:5px 12px; }
+  pre, #ra-params { font-family:Consolas,monospace; font-size:12px; }
+  p, details, dl, pre, #ra-runs, [role=status]:not(:empty), #ra-confirmation .row { margin-top:10px; }
+  pre, .inset { padding:9px 12px; border-radius:8px; background:var(--bg); }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:320px; overflow:auto; }
+  #ra-confirmation { margin-top:10px; border:1px solid var(--warn); border-radius:8px; padding:12px; }
+  #ra-runs { max-height:225px; overflow:auto; }
+  .run { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; width:100%;
+    text-align:left; gap:4px 12px; border-color:transparent; }
+  .run+.run, article { border-top:1px solid var(--line); }
+  .run[aria-pressed=true] { border-color:var(--link); background:var(--bg); }
+  article { margin-top:15px; padding-top:14px; }
+  .results { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr)); gap:8px; margin-top:10px; }
+  .results strong { font-size:16px; font-variant-numeric:tabular-nums; }
+  @media (max-width:850px) {
+    .columns { display:block; }
+    main, section { padding:12px; }
+  }
+  @media (max-width:460px) {
+    dl { display:block; }
+    dt { margin-top:6px; }
+  }
+</style>
+</head>
+<body>
+<main translate="no">
+  <header>
+    <h1 data-en="Research agent">智能科研</h1>
+    <button id="ra-refresh" data-en="Refresh">刷新</button>
+    <button id="ra-lang" data-lang-btn>English</button>
+  </header>
+  <nav>
+    <a href="/engineering" data-en="Engineering">工程计算</a>
+    <a href="/workflows" data-en="Workflows">科研工作流</a>
+    <a href="/experiments" data-en="Experiments">自动化实验</a>
+  </nav>
+  <p class="sub" data-en="The first solve uses your parameters. Codex analyzes the result in read-only mode. Suggested scripts are limited to solve(parameter=arithmetic expression) on selected inputs. Arbitrary code cannot run. An independent reviewer must approve a rerun. Completion requires numerical acceptance and review. Two solves maximum.">首轮按指定参数计算。Codex 只读分析结果，脚本只允许用 solve(参数=算术表达式) 调整已勾选的参数，不会执行任意代码。独立审查放行后才可重算，最多求解两次。最终须通过数值验收和独立审查。</p>
+  <div id="ra-error" role="status" class="bad"></div>
+  <div class="columns">
+    <section>
+      <h2 data-en="New research task">新建科研任务</h2>
+      <form id="ra-form">
+        <fieldset id="ra-fields">
+          <label><span data-en="Registered case">已注册工程</span><select id="ra-case" required></select></label>
+          <div class="sub" id="ra-case-info"></div>
+          <label><span data-en="Project name">项目名称</span><input id="ra-project" maxlength="80" autocomplete="off" required></label>
+          <label><span data-en="Research goal (up to 800 characters)">研究目标（最多 800 字）</span><textarea rows="3" maxlength="800" id="ra-goal" required></textarea></label>
+          <label><span data-en="Initial parameters (JSON object)">初始参数（JSON 对象）</span><textarea rows="5" spellcheck="false" id="ra-params" required></textarea></label>
+          <fieldset id="ra-adjustable" aria-describedby="ra-policy">
+            <legend data-en="Parameters the agent may change">允许 Agent 调整的参数</legend>
+            <div id="ra-options"></div>
+            <small id="ra-policy" aria-live="polite"></small>
+          </fieldset>
+          <label><span data-en="Target metric">验收指标</span><select id="ra-metric" required></select></label>
+          <label><span data-en="Reference">复算基准</span>
+            <select id="ra-reference">
+              <option value="analytic" data-en="Example's analytic solution">示例解析解</option>
+              <option value="constant" data-en="Constant">常数</option>
+              <option value="formula" data-en="Formula">公式</option>
+            </select>
+          </label>
+          <label id="ra-extra" hidden><span id="ra-source-label"></span><input id="ra-source" maxlength="256" autocomplete="off" disabled></label>
+          <small id="ra-reference-hint"></small>
+          <div class="pair">
+            <label><span data-en="Relative tolerance">相对误差容限</span><input id="ra-rtol" type="number" step="any" min="0" max="1" value="0.01" required></label>
+            <label><span data-en="Absolute tolerance">绝对误差容限</span><input id="ra-atol" type="number" step="any" min="0" value="0" required></label>
+            <label><span data-en="Token budget">Token 预算</span><input id="ra-budget" type="number" min="1" max="1000000" value="120000" required></label>
+            <label><span data-en="Solve timeout (s)">求解超时（秒）</span><input id="ra-timeout" type="number" min="1" max="3600" value="120" required></label>
+          </div>
+          <small data-en="0.01 means 1%. A running model call can exceed its budget.">0.01 表示 1%。已经开始的模型调用可能超出预算。</small>
+          <div class="inset warn" data-en="Confirmation starts a real Codex task and uses your quota. The configured model will receive the goal, parameters and results. Exclude secrets.">确认后会真实派发 Codex 并消耗额度。目标、参数和结果将发送给本机配置的模型。请勿填写密钥等敏感信息。</div>
+          <button type="submit" class="primary" id="ra-submit" disabled data-en="Review request">核对提交内容</button>
+        </fieldset>
+      </form>
+      <div id="ra-confirmation" hidden>
+        <h3 data-en="Confirm dispatch to Codex">确认派发给 Codex</h3>
+        <pre id="ra-preview"></pre>
+        <div class="row"><button id="ra-confirm" class="primary" data-en="Confirm and use quota">确认派发并使用额度</button>
+          <button id="ra-edit" data-en="Back to editing">返回修改</button></div>
+      </div>
+      <div id="ra-notice" role="status"></div>
+    </section>
+    <div>
+      <section>
+        <div class="row"><h2 data-en="Research tasks">科研任务</h2><small id="ra-count"></small></div>
+        <div id="ra-runs"></div>
+      </section>
+      <section>
+        <div class="row"><h2 data-en="Results and reviews">求解与审查</h2><span id="ra-state"></span>
+          <button id="ra-cancel" class="bad" hidden data-en="Cancel task">取消任务</button></div>
+        <div id="ra-detail-error" class="bad" role="status"></div>
+        <p id="ra-empty" class="sub" data-en="Select a task to inspect its rounds and report.">选择任务后可查看各轮记录和报告。</p>
+        <dl id="ra-info"></dl>
+        <div id="ra-rounds"></div>
+        <article id="ra-final" hidden>
+          <h3 data-en="Research report">科研报告</h3>
+          <pre id="ra-report"></pre>
+          <div id="ra-location" hidden>
+            <p class="sub" data-en="Local report path">本机报告路径</p>
+            <pre id="ra-report-path"></pre>
+          </div>
+        </article>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="/static/i18n.js"></script>
+<script>
+"use strict";
+const ra = id => document.getElementById("ra-"+id);
+const t = (zh,en) => I18N.lang === "en" ? en : zh;
+if (I18N.lang === "en") {
+  document.title = "Research agent";
+  document.querySelectorAll("[data-en]").forEach(node => { node.textContent = node.dataset.en; });
+}
+ra("lang").hidden = new URLSearchParams(location.search).has("embed");
+const endpoint = "/api/research-agent";
+const states = {
+  planning:t("规划中","Planning"), running:t("计算中","Running"), reviewing:t("审查中","Reviewing"),
+  done:t("已完成","Done"), failed:t("失败","Failed"), rejected:t("未放行","Rejected"),
+  interrupted:t("中断","Interrupted"), cancelled:t("已取消","Cancelled")
+};
+const active = run => ["planning","running","reviewing"].includes(run?.status);
+const fmt = value => Number.isFinite(value) ? String(Number(value.toPrecision(10))) : "—";
+const stringify = value => typeof value === "string" ? value : JSON.stringify(value, null, 2);
+const when = stamp => stamp ? new Date(stamp * 1000).toLocaleString(I18N.loc) : "—";
+function el(tag, text, style="") {
+  const node=document.createElement(tag);
+  if (text != null) node.textContent=String(text);
+  node.className=style;
+  return node;
+}
+function badge(status) {
+  const style=status==="done" ? "ok" : ["failed","interrupted","rejected"].includes(status) ? "bad" : "sub";
+  return el("span",Object.hasOwn(states,status) ? states[status] : status, "tag "+style);
+}
+function option(value,label) {
+  const item=el("option",label);
+  item.value=value;
+  return item;
+}
+async function request(path,body) {
+  const response=await fetch(path,body===undefined ? {cache:"no-store"} : {
+    method:"POST", headers:{"X-AgentHub":"1","Content-Type":"application/json"}, body:JSON.stringify(body)
+  });
+  const data=await response.json();
+  if (!response.ok || (data.error && !data.id)) throw Error(data.error || t("请求失败","Request failed"));
+  return data;
+}
+let cases={}, selected="", current=null, pending="", posting=false, refreshSeq=0, detailSeq=0;
+let caseKey="", listKey="", detailKey="", cancelId="", cancelTimer;
+const allowedInputs=new Map();
+function disarm() {
+  pending="";
+  ra("confirmation").hidden=true;
+}
+function referenceMode() {
+  const mode=ra("reference").value;
+  ra("extra").hidden=ra("source").disabled=mode==="analytic";
+  ra("source").required=mode!=="analytic";
+  ra("source").value="";
+  ra("source-label").textContent=mode==="constant" ? t("基准值","Reference value") : t("基准公式","Reference formula");
+  ra("reference-hint").textContent=mode==="formula"
+    ? t("用参数名、四则运算、小整数幂 **、sqrt 和 pi。","Use parameter names, arithmetic, small integer powers **, sqrt and pi.")
+    : mode==="analytic" ? t("仅适用于四个原始示例和对应数据。","Applies to the four original examples and their supplied data.") : "";
+  disarm();
+}
+function adjustable() {
+  return [...allowedInputs].filter(([,box])=>box.checked).map(([key])=>key);
+}
+function policyHint() {
+  const keys=adjustable();
+  ra("policy").textContent=keys.length ? t("仅允许更改 ","Changes allowed only for ")+keys.join(", ")
+    : t("未授权调整参数。首轮未达标时仅分析和审查，不会重算。","No changes authorized. If the first solve misses the target, analysis and review will proceed without a rerun.");
+}
+function renderAdjustable(spec,reset) {
+  const previous=new Set(adjustable());
+  allowedInputs.clear();
+  const fields=ra("options");
+  fields.replaceChildren();
+  for (const [key,param] of Object.entries(spec?.parameters || {})) {
+    if (!["number","integer"].includes(param.type)) continue;
+    const box=el("input"), label=el("label");
+    box.type="checkbox";
+    box.id="ra-adjust-"+key;
+    box.value=key;
+    box.checked=reset ? spec.id==="cantilever" && key==="elements" : previous.has(key);
+    box.onchange=()=>{disarm();policyHint();};
+    label.append(box,el("span",[param.label,key].filter(Boolean).join(" · ")));
+    allowedInputs.set(key,box);
+    fields.append(label);
+  }
+  if (!allowedInputs.size) fields.append(el("small",t("没有可调整的数值参数。","No numeric parameters available.")));
+  policyHint();
+}
+function setCase(reset) {
+  disarm();
+  const spec=cases[ra("case").value], metrics=Object.entries(spec?.metrics || {});
+  const previous=ra("metric").value;
+  ra("metric").replaceChildren(...metrics.map(([key,m])=>option(key,
+    [m.label,key,m.unit].filter(Boolean).join(" · "))));
+  ra("metric").value=!reset && metrics.some(([key])=>key===previous) ? previous : metrics[0]?.[0] || "";
+  ra("submit").disabled=!spec?.available || !metrics.length;
+  ra("case-info").textContent=spec ? [spec.engine,spec.reason].filter(Boolean).join(" · ") :
+    t("请先在本机注册工程。","Register a local case first.");
+  renderAdjustable(spec,reset);
+  if (!reset) return;
+  const params=Object.fromEntries([...Object.entries(spec?.parameters || {}).map(([k,v])=>[k,v.default]),
+    ...Object.entries(spec?.files || {}).map(([k,choices])=>[k,choices[0]])]);
+  const beam=spec?.id==="cantilever";
+  if (beam) params.elements=2;
+  ra("goal").value=beam ? t("加密网格，使悬臂梁端部挠度的相对误差不超过 1%。",
+    "Refine the mesh until the relative error in cantilever tip displacement is at most 1%.") : "";
+  ra("params").value=stringify(params);
+  ra("reference").value=["cantilever","thermal","modal","section"].includes(spec?.id) ? "analytic" : "constant";
+  referenceMode();
+}
+function renderCases(data) {
+  const key=JSON.stringify(data);
+  if (key===caseKey) return;
+  const old=ra("case").value;
+  cases=data;
+  caseKey=key;
+  const all=Object.values(cases);
+  ra("case").replaceChildren(...all.map(c=>option(c.id,c.label+" · "+c.id)));
+  const preserve=Object.hasOwn(cases,old);
+  ra("case").value=preserve ? old : cases.cantilever?.available ? "cantilever"
+    : all.find(c=>c.available)?.id || all[0]?.id || "";
+  setCase(!preserve);
+}
+function payload() {
+  const project=ra("project").value.trim(), goal=ra("goal").value.trim();
+  if (!project || !goal) throw Error(t("请填写项目名称和目标。","Enter the project name and goal."));
+  let params;
+  try {
+    params=JSON.parse(ra("params").value, (k,v)=>{
+      if (typeof v==="number" && !Number.isFinite(v)) throw Error();
+      return v;
+    });
+    if (!params || typeof params!=="object" || Array.isArray(params)) throw Error();
+  } catch {
+    throw Error(t("初始参数须为有效的 JSON 对象。","Enter a valid JSON object for the initial parameters."));
+  }
+  let reference=ra("reference").value;
+  if (reference!=="analytic") {
+    const text=ra("source").value.trim();
+    if (!text || (reference==="constant" && !Number.isFinite(Number(text))))
+      throw Error(t("请填写有效的复算基准。","Enter a valid reference."));
+    reference=reference==="constant" ? Number(text) : {formula:text};
+  }
+  return {project,case_id:ra("case").value,metric:ra("metric").value,params,adjustable:adjustable(),goal,reference,
+    rtol:ra("rtol").valueAsNumber,atol:ra("atol").valueAsNumber,
+    token_budget:ra("budget").valueAsNumber,timeout_sec:ra("timeout").valueAsNumber};
+}
+function notice(text,bad=false) {
+  ra("notice").className=bad?"bad":"ok";
+  ra("notice").textContent=text;
+}
+function resetCancel() {
+  clearTimeout(cancelTimer);
+  cancelId="";
+  ra("cancel").textContent=t("取消任务","Cancel task");
+}
+function renderRounds(rounds) {
+  ra("rounds").replaceChildren(...rounds.map((r,i)=>{
+    const card=el("article"), head=el("div",null,"row"), numbers=el("div",null,"results");
+    const accepted=r.accepted===true, rejected=r.accepted===false;
+    head.append(el("h3",t("第 "+(i+1)+" 轮","Round "+(i+1))),
+      el("span",accepted ? t("数值通过","Numerical pass") : rejected ? t("数值未通过","Numerical fail")
+        : t("等待验收","Pending"),"tag "+(accepted?"ok":rejected?"bad":"sub")));
+    card.append(head);
+    for (const [label,x] of [[t("指标值","Value"),r.value],[t("基准值","Reference"),r.reference],
+        [t("绝对误差","Absolute error"),r.abs_error],[t("相对误差","Relative error"),r.rel_error]]) {
+      const box=el("div",null,"inset");
+      box.append(el("small",label),el("strong",fmt(x)));
+      numbers.append(box);
+    }
+    card.append(numbers);
+    const meta=el("dl");
+    for (const [label,value] of [[t("审查结论","Verdict"),r.verdict],[t("合作项目","Review project"),r.project_id],
+        [t("计算任务","Job"),r.job_id]]) {
+      if (value) meta.append(el("dt",label),el("dd",stringify(value)));
+    }
+    card.append(meta);
+    if (r.analysis) card.append(el("pre",stringify(r.analysis)));
+    for (const [label,value] of [[t("参数","Parameters"),r.params],[t("计算脚本","Script"),r.script]]) {
+      if (!value) continue;
+      const fold=el("details");
+      fold.append(el("summary",label),el("pre",stringify(value)));
+      card.append(fold);
+    }
+    return card;
+  }));
+}
+function detail(run) {
+  current=run;
+  ra("detail-error").textContent=run?.error || "";
+  ra("cancel").hidden=!active(run);
+  if (!active(run) || run.id!==cancelId) resetCancel();
+  const key=JSON.stringify(run);
+  if (key===detailKey) return;
+  detailKey=key;
+  ra("empty").hidden=!!run;
+  ra("state").replaceChildren(...(run ? [badge(run.status)] : []));
+  ra("info").replaceChildren();
+  if (run) {
+    for (const [label,value] of [[t("项目","Project"),run.project],[t("任务编号","ID"),run.id],
+        [t("工程 / 指标","Case / metric"),[run.case_id,run.metric].filter(Boolean).join(" · ")],
+        [t("允许调整","Adjustable"),Array.isArray(run.adjustable) ? run.adjustable.join(", ") || t("无","None") : "—"],
+        [t("研究目标","Goal"),run.goal],[t("已用 / 预算","Tokens / budget"),fmt(run.tokens_used)+" / "+fmt(run.token_budget)]]) {
+      ra("info").append(el("dt",label),el("dd",value || "—"));
+    }
+  }
+  renderRounds(run?.rounds || []);
+  ra("final").hidden=!run?.report && !run?.report_path;
+  ra("report").hidden=!run?.report;
+  ra("report").textContent=stringify(run?.report || "");
+  ra("location").hidden=!run?.report_path;
+  ra("report-path").textContent=run?.report_path || "";
+}
+async function select(id) {
+  const seq=++detailSeq;
+  if (selected!==id) {
+    selected=id;
+    detail(null);
+    for (const item of ra("runs").children) item.setAttribute("aria-pressed",String(item.value===id));
+  }
+  if (!id) return;
+  try {
+    const run=await request(endpoint+"/"+encodeURIComponent(id));
+    if (seq===detailSeq) detail(run);
+  } catch (e) {
+    if (seq===detailSeq) ra("detail-error").textContent=e.message;
+  }
+}
+async function refresh(preferred="") {
+  const seq=++refreshSeq;
+  try {
+    const [data,list]=await Promise.all([request("/api/engineering"),request(endpoint)]);
+    if (seq!==refreshSeq) return;
+    ra("error").textContent="";
+    renderCases(data.cases || {});
+    const runs=list.runs || [];
+    ra("count").textContent=String(runs.length);
+    const key=JSON.stringify(runs);
+    if (listKey!==key) {
+      listKey=key;
+      const panel=ra("runs"), scroll=panel.scrollTop;
+      panel.replaceChildren(...runs.map(run=>{
+        const row=el("button",null,"run");
+        const info=el("div",run.project || run.id);
+        info.append(el("small",[run.case_id,run.metric,when(run.created_at)].filter(Boolean).join(" · ")));
+        row.value=run.id;
+        row.setAttribute("aria-pressed",String(selected===run.id));
+        row.append(info,badge(run.status));
+        row.onclick=()=>select(run.id);
+        return row;
+      }));
+      panel.scrollTop=scroll;
+    }
+    await select(preferred || selected || runs[0]?.id || "");
+  } catch (e) {
+    if (seq===refreshSeq) ra("error").textContent=e.message;
+  }
+}
+async function write(path,body) {
+  if (posting) return;
+  posting=true;
+  ++refreshSeq;
+  ++detailSeq;
+  disarm();
+  resetCancel();
+  ra("fields").disabled=ra("refresh").disabled=ra("cancel").disabled=true;
+  try {
+    const run=await request(path,body);
+    notice(path===endpoint ? t("已提交。","Submitted.") : t("已请求取消。","Cancellation requested."));
+    await refresh(path===endpoint ? run.id : "");
+  } catch (e) {
+    notice(e.message,true);
+    if (path!==endpoint) ra("detail-error").textContent=e.message;
+  } finally {
+    posting=false;
+    ra("fields").disabled=ra("refresh").disabled=ra("cancel").disabled=false;
+  }
+}
+ra("case").onchange=()=>setCase(true);
+ra("reference").onchange=referenceMode;
+ra("form").oninput=disarm;
+ra("form").onsubmit=e=>{
+  e.preventDefault();
+  if (posting || ra("submit").disabled || !ra("form").reportValidity()) return;
+  try {
+    pending=stringify(payload());
+    ra("preview").textContent=pending;
+    ra("confirmation").hidden=false;
+    notice("");
+    ra("confirm").focus();
+  } catch (e) { disarm(); notice(e.message,true); }
+};
+ra("edit").onclick=()=>{disarm();ra("goal").focus();};
+ra("confirm").onclick=()=>{
+  if (posting || !pending) return;
+  try {
+    const body=payload();
+    if (stringify(body)!==pending || !ra("form").reportValidity())
+      throw Error(t("内容已更改，请重新核对。","Request changed. Review it again."));
+    return write(endpoint,body);
+  } catch (e) { disarm(); notice(e.message,true); }
+};
+ra("cancel").onclick=()=>{
+  if (posting || !active(current) || selected!==current.id) return;
+  if (cancelId!==selected) {
+    cancelId=selected;
+    ra("cancel").textContent=t("再次点击确认取消","Click again to cancel");
+    cancelTimer=setTimeout(resetCancel,5000);
+    return;
+  }
+  return write(endpoint+"/"+encodeURIComponent(selected)+"/cancel",{});
+};
+ra("refresh").onclick=()=>refresh();
+refresh();
+setInterval(()=>{if (!document.hidden && !posting) refresh();},5000);
+</script>
+</body>
+</html>

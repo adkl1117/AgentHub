@@ -131,6 +131,11 @@ def test_pr_flow_review_keeps_failing(pr_hub):
     t = pr_hub.store.ticket(r["trace_id"])
     assert t["status"] == "need_human" and t["fix_rounds"] == 2
     assert "退回修改 2 轮" in t["reason"]
+    steps = pr_hub.store.steps(r["trace_id"])
+    calls = [pr_hub.store.call(s["call_id"]) for s in steps
+             if s["kind"] == "run" and s["stage"] in ("code", "fix")]
+    assert [c["decision"] for c in calls] == ["changes"] * 3
+    assert [c["prior_call_id"] for c in calls[1:]] == [c["id"] for c in calls[:-1]]
 
 
 def test_write_grant(hub, tmp_path):

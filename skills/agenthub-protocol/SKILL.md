@@ -1,12 +1,12 @@
 ---
 name: agenthub-protocol
-description: 通过 AgentHub（MCP 工具 hub_*）和其他 coding agent（Claude Code、Codex、DeepSeek、Antigravity）协作时使用：如何登记、派活、传话、汇报和做记录，并尽量少花 token。给主 agent 用；由 AgentHub 派出的子 agent 按任务开头的规则做，不用读。
+description: 通过 AgentHub（MCP 工具 hub_*）和其他 coding agent（默认 Codex，可选 Claude Code、DeepSeek、Antigravity）协作时使用：如何登记、派活、传话、汇报和做记录，并尽量少花 token。给主 agent 用；由 AgentHub 派出的子 agent 按任务开头的规则做，不用读。
 ---
 
 # AgentHub 沟通准则
 
-AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担任什么职责、完成了什么、什么时候沟通。
-对话内容和工作过程**不在平台上保存**，每个 agent 自己记录。
+AgentHub 负责传话、调度、工单和验收，保存角色、任务摘要、用时、用量、验收意见和工单记录。
+消息正文读后删除，完整输出首次取走后清空。结论和可复核的证据由各 agent 自己记录。不要把敏感信息写入摘要、验收意见或日志。
 
 ## 1. 角色
 
@@ -27,11 +27,11 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 
 知道自己的模型或思考强度时，可在 `hub_register` 填写 `model` 或 `effort`。
 
-`platform` 填 `claude`、`codex`、`codex-deepseek` 或 `antigravity`。
-`antigravity` 最便宜（默认 flash 模型），适合查资料、读代码、整理清单这类简单子任务；它要求 Antigravity 开着且桥接在线，`hub_agents` 的 `callable_platforms` 里没有它就换别的平台。
+`platform` 默认选 `codex`。按项目需要可明确指定 `claude`、`codex-deepseek` 或 `antigravity`。
+派发前用 `hub_agents` 核对 `callable_platforms`。调用 `antigravity` 需要 Antigravity 开着且桥接在线。
 调 antigravity 时可加 `model`：`flash_lite`、`flash`（默认）、`pro`，或 Antigravity 里的具体模型名（例如 `gemini-4-hydrogen-xhigh`；写 `hydrogen xhigh` 会自动补全成它）。模型名不存在时 Antigravity 会改用 flash。
-编程任务默认派 `codex`（不传 model/effort 时用 gpt-6.3-astra：写文件的编程任务 medium，只读的规划、调研、审查 high）；作为主 agent 统筹一个项目时，按 `agenthub-lead` skill 的"规划 → Codex 编程 → 审核 → 返工"流程走。
-一件事要几个 agent 各担一职时（跨平台的合作项目，或让 Codex 在内部派多个子 agent），看 `agenthub-project` skill。
+用 Codex 做调研、编程和独立只读审查。模型和推理强度由本机配置、项目策略或显式参数决定。主控流程见 `agenthub-lead`。
+多个角色分工时先用 `hub_project_preview` 核对计划。单平台或跨平台合作项目和 Codex 内部小队的区别见 `agenthub-project`。
 `responsibility` 用一句话写清楚，例如"实现登录接口并补单元测试"。
 
 ## 3. 派活（主 agent）
@@ -41,8 +41,9 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 3. 等结果用 `hub_result(call_id, wait_sec=50)`，没完成就再调一次。不要用更短的间隔反复查。
 4. `hub_calls(status="active")` 看进行中的调用；不要的用 `hub_cancel(caller_id, call_id, reason)` 取消。
 5. `hub_result` 返回 `waiting_for_parent` 是子 agent 在提问（带 `question`）：用 `hub_continue(caller_id, call_id, reply)` 答复，它会带着原上下文继续，再照常 `hub_result`。
-6. `hub_call` 给 `codex` 时可带 `team=[{name, responsibility, instructions?, model?, effort?}]`，让它派出多个内部子 agent；多平台分工用 `hub_project_start`。写法见 `agenthub-project`。
-7. 完整输出只内联返回一次；返回里有 `output_path` 的，之后（包括服务重启后）可以再读那个文件，没有的就当场把必要依据记下来。
+6. `hub_call` 给 `codex` 时可带 `team=[{name, responsibility, instructions?, model?, effort?}]`，让它派出多个内部子 agent；按依赖和权限分工用 `hub_project_start`。写法见 `agenthub-project`。
+7. 主控核对交付后，可用 `hub_acceptance(caller_id, call_id, decision, note)` 标注自己直接派发的 `done` 调用，决定为 `accepted`、`changes` 或 `rejected`。退回和拒绝要写理由。它不批准写入或合并。用 `hub_quality(days=30)` 对照质量、耗时和用量。
+8. 完整输出只内联返回一次；返回里有 `output_path` 的，之后（包括服务重启后）可以再读那个文件，没有的就当场把必要依据记下来。
 
 子 agent **看不到你的对话**，所以 `task` 要自带全部必要信息，按这个格式写：
 
@@ -80,7 +81,7 @@ AgentHub 只负责**传话**和**代为启动子 agent**。它只记录：谁担
 
 - **只发结论，不发过程。** 推理、尝试和日志写进自己的记录文件，消息里只给路径。
 - **能合就合。** 每新开一个 agent，光是固定说明就要重新付一遍，还要重读同样的文件。几个相关的小问题合成一个 `hub_call`，不要一题派一个；什么时候值得拆，看 `agenthub-project` 第 1 节。
-- **返工和复审接着原会话。** 同一件事的下一轮在 `hub_call` 里传 `resume_call_id=<上一轮的 call_id>`，子 agent 记得上一轮，`task` 只写新要求。条件见 `agenthub-lead` 第 4 节。
+- **返工优先复用原会话。** 同一件事的后续修改在 `hub_call` 里传 `resume_call_id=<上一轮的 call_id>`，只写新要求。需要新开返工会话时可传 `rework_of=<上次交付的 call_id>`，便于统计返工链。独立复审单开只读会话，不带这两个字段。
 - **引用，不粘贴。** 代码、日志、长文档一律用 `路径:行号` 指过去。单条消息不超过 2000 字，超了平台会拒收。
 - **攒着问。** 把问题合在一条消息里，不要一个问题发一条。
 - **在自然节点查信箱。** 只在一个阶段结束时调用 `hub_inbox`，不要每一步都查。`hub_status` 返回的 `inbox` 数字为 0 时就不用查。

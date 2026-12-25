@@ -11,7 +11,7 @@
       },
       {
         "name": "review",
-        "platform": "claude",
+        "platform": "codex",
         "responsibility": "独立审查实现及测试",
         "task": "对照目标检查实现、回归风险和测试证据。\n{goal}",
         "review_of": "build"
@@ -23,7 +23,7 @@
     "roles": [
       {
         "name": "research",
-        "platform": "codex-deepseek",
+        "platform": "codex",
         "responsibility": "调研现状和实现方案",
         "task": "只读调研，列出相关入口、方案和风险。\n{goal}"
       },
@@ -39,14 +39,14 @@
       },
       {
         "name": "review",
-        "platform": "claude",
+        "platform": "codex",
         "responsibility": "独立审查实现及测试",
         "task": "对照目标检查实现、回归风险和测试证据。\n{goal}",
         "review_of": "build"
       },
       {
         "name": "summary",
-        "platform": "codex-deepseek",
+        "platform": "codex",
         "responsibility": "汇总项目结论",
         "task": "只读汇总调研、改动、验证结果和遗留问题。\n{goal}",
         "depends_on": [

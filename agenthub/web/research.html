@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工程计算</title>
+<style>
+  :root { color-scheme:light; --bg:#f3f7fd; --panel:#fff; --ink:#0e2340; --muted:#516782;
+    --line:#dbe5f1; --link:#1760b8; --ok:#19714b; --warn:#91520c; --bad:#b43229; }
+  @media (prefers-color-scheme:dark) {
+    :root { color-scheme:dark; --bg:#0b1220; --panel:#121b2c; --ink:#e6eefa; --muted:#a3b4cc;
+      --line:#293952; --link:#8fbffc; --ok:#64d6a5; --warn:#f6bf7c; --bad:#ff9a94; }
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; color:var(--ink); background:var(--bg); font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+  main { max-width:1420px; margin:auto; padding:16px 26px; overflow-wrap:anywhere; }
+  button, select, input { font:inherit; border:1px solid var(--line); padding:7px 10px; border-radius:7px;
+    min-width:0; color:var(--ink); background:var(--panel); }
+  input, select { width:100%; }
+  button, summary { cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--link); }
+  button:disabled { opacity:.53; cursor:default; }
+  button.primary { color:var(--panel); background:var(--ink); border-color:var(--ink); }
+  h1, h2, p, fieldset, dl, dd, pre, figure { margin:0; }
+  h1 { font-size:18px; } h2, summary { font-size:15px; font-weight:600; }
+  h3, figcaption { margin:14px 0 6px; font-size:13px; font-weight:600; }
+  a { color:var(--link); text-underline-offset:3px; }
+  .row, header, nav { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; }
+  header h1, .row h2 { margin-right:auto; }
+  nav { padding-top:10px; font-size:13px; }
+  .columns { display:grid; grid-template-columns:minmax(320px,34%) minmax(0,1fr); gap:16px; }
+  .columns > * { min-width:0; }
+  section, details.card { margin-top:14px; padding:16px; border-radius:12px; background:var(--panel); border:1px solid var(--line); }
+  .sub, small, dt, #rs-count { color:var(--muted); font-size:12px; }
+  small, code { display:block; }
+  .ok, .done { color:var(--ok); } .running { color:var(--link); }
+  .warn, .queued, .cancelling { color:var(--warn); }
+  .bad, .failed, .timeout, .interrupted { color:var(--bad); }
+  .tag { font-size:12px; padding:1px 8px; border-radius:20px; border:1px solid currentColor; }
+  fieldset { display:grid; min-width:0; gap:10px; padding:10px 0 0; border:0; }
+  label { display:grid; gap:4px; font-size:13px; min-width:0; }
+  #rs-params { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; align-items:end; }
+  #rs-params:empty { display:none; }
+  .wide { grid-column:1/-1; }
+  .resources { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; align-items:end; }
+  dl { display:grid; grid-template-columns:minmax(5em,24%) minmax(0,1fr); gap:5px 12px; }
+  code, pre, .mono { font-family:Consolas,monospace; font-size:12px; }
+  p, details code, #rs-jobs, #rs-info, #rs-result:not(:empty), #rs-inputs, [role=status]:not(:empty) { margin-top:10px; }
+  .inset, details code { padding:9px 12px; border-radius:8px; background:var(--bg); }
+  #rs-jobs { max-height:235px; overflow:auto; }
+  .job { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;
+    gap:4px 12px; align-items:center; width:100%; text-align:left; border-color:transparent; }
+  .job+.job { border-top-color:var(--line); }
+  .job[aria-pressed=true] { border-color:var(--link); background:var(--bg); }
+  #rs-result { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); gap:8px; }
+  #rs-result b { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  #rs-actions { margin-top:12px; }
+  #rs-actions:has(button[hidden]+button[hidden]) { display:none; }
+  #rs-log { max-height:260px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+  #rs-artifacts > div { margin-top:6px; }
+  svg { display:block; width:100%; max-height:300px; }
+  svg text { fill:var(--muted); font:12px Consolas,monospace; }
+  .scroll { max-height:220px; overflow:auto; margin-top:6px; }
+  table { border-collapse:collapse; font-variant-numeric:tabular-nums; text-align:right; width:100%; }
+  td { border:1px solid var(--line); padding:4px 8px; white-space:nowrap; }
+  @media (max-width:850px) {
+    .columns { display:block; }
+    main, section, details.card { padding:12px; }
+    .job { grid-template-columns:minmax(0,1fr) auto; }
+    .job > :nth-child(2) { grid-row:2; grid-column:1/-1; }
+    .job small { display:inline; margin-left:6px; }
+  }
+  @media (max-width:480px) {
+    dl { display:block; }
+    dt { margin-top:6px; }
+  }
+</style>
+</head>
+<body>
+<main translate="no">
+  <header>
+    <h1 data-en="Engineering">工程计算</h1>
+    <span id="rs-limits" class="sub"></span>
+    <button id="rs-refresh" data-en="Refresh">刷新</button>
+    <button id="rs-lang" data-lang-btn>English</button>
+  </header>
+  <nav id="rs-nav">
+    <a href="/workflows" data-en="Workflows">科研工作流</a>
+    <a href="/importer" data-en="Import a solver">导入工程</a>
+    <a href="/results" data-en="Compare results">结果管理</a>
+    <a href="/experiments" data-en="Experiments">自动化实验</a>
+    <a href="/research-agent" data-en="Research agent">智能科研</a>
+    <a href="/bar" data-en="Axial bar example and parameter sweep">拉杆示例与参数扫描</a>
+  </nav>
+  <div id="rs-error" class="bad" role="status"></div>
+  <div class="columns">
+    <div>
+      <section>
+        <h2 data-en="New calculation">新建计算</h2>
+        <form id="rs-form">
+          <fieldset id="rs-fields">
+            <label><span data-en="Registered case">已注册工程</span><select id="rs-case" required></select></label>
+            <div class="sub" id="rs-manifest"></div>
+            <label><span data-en="Project name">项目名称</span><input id="rs-project" autocomplete="off" maxlength="80" list="rs-projects" required></label>
+            <datalist id="rs-projects"></datalist>
+            <div id="rs-params"></div>
+            <div class="resources">
+              <label><span data-en="Threads">线程数</span><input type="number" id="rs-threads" min="1" max="4" value="1" required></label>
+              <label><span data-en="Timeout (s)">超时（秒）</span><input type="number" id="rs-timeout" min="1" max="3600" value="120" required></label>
+              <label><span data-en="Priority">优先级</span><input type="number" id="rs-priority" min="1" max="9" value="5" required></label>
+            </div>
+            <small data-en="Priority ranges from 1 to 9, with 9 highest.">优先级从 1 到 9，9 最高。</small>
+            <button type="submit" class="primary" id="rs-submit" disabled data-en="Submit calculation">提交计算</button>
+          </fieldset>
+        </form>
+        <div id="rs-notice" role="status"></div>
+      </section>
+      <details class="card" id="rs-register">
+        <summary data-en="Register a local case">注册本地工程</summary>
+        <p data-en="Review the source first. Run this command locally in the AgentHub environment. Replace CASE_DIR with the folder containing case.json and the entry script.">先核对工程源码。在 AgentHub 本机环境运行以下命令，把 CASE_DIR 换成包含 case.json 和入口脚本的目录。</p>
+        <code>python -m agenthub.casebook register "CASE_DIR" --home "D:\AgentHub"</code>
+        <p class="sub" data-en="Use the actual service home and refresh this page after registration.">请使用实际服务主目录，注册完成后刷新本页。</p>
+      </details>
+    </div>
+    <div>
+      <section>
+        <div class="row"><h2 data-en="Job queue">计算队列</h2><span id="rs-count"></span></div>
+        <div id="rs-jobs"></div>
+      </section>
+      <section>
+        <div class="row"><h2 id="rs-title" data-en="Job details">任务详情</h2><span id="rs-state"></span></div>
+        <div id="rs-detail-error" class="bad" role="status"></div>
+        <p class="sub" id="rs-empty" data-en="Select a job to inspect its results and logs.">选择任务后可查看计算结果和日志。</p>
+        <div id="rs-detail" hidden>
+          <div class="row" id="rs-actions">
+            <button id="rs-cancel" class="bad" hidden data-en="Cancel job">取消任务</button>
+            <button id="rs-retry" hidden data-en="Retry">重试</button>
+          </div>
+          <div id="rs-result"></div>
+          <div id="rs-curves"></div>
+          <div id="rs-matrices"></div>
+          <div id="rs-artifacts"></div>
+          <dl id="rs-info"></dl>
+          <details id="rs-inputs">
+            <summary data-en="Input parameters">输入参数</summary>
+            <code id="rs-json"></code>
+          </details>
+          <h3 data-en="Solver log">求解日志</h3>
+          <pre class="inset" id="rs-log"></pre>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="/static/i18n.js"></script>
+<script>
+"use strict";
+const rs = id => document.getElementById("rs-"+id);
+const t = (zh,en) => I18N.lang === "en" ? en : zh;
+if (I18N.lang === "en") {
+  document.title = "Engineering";
+  document.querySelectorAll("[data-en]").forEach(node => { node.textContent = node.dataset.en; });
+}
+rs("lang").hidden = new URLSearchParams(location.search).has("embed");
+const statuses = {
+  queued:t("排队","Queued"), running:t("运行中","Running"), cancelling:t("取消中","Cancelling"),
+  cancelled:t("已取消","Cancelled"), failed:t("失败","Failed"), timeout:t("超时","Timeout"),
+  done:t("已完成","Done"), interrupted:t("中断","Interrupted"), blocked:t("受阻","Blocked")
+};
+const active = job => ["queued","running","cancelling"].includes(job?.status);
+const fmt = value => Number.isFinite(value) ? String(Number(value.toPrecision(10))) : "—";
+const when = stamp => stamp ? new Date(stamp*1000).toLocaleString(I18N.loc) : "—";
+function el(tag, text, style="") {
+  const node=document.createElement(tag);
+  if (text!=null) node.textContent=String(text);
+  node.className=style;
+  return node;
+}
+function badge(status) {
+  const known = Object.hasOwn(statuses,status);
+  return el("span",known ? statuses[status] : status,known ? "tag "+status : "tag");
+}
+function option(value,label=value) {
+  const item=el("option",label);
+  item.value=String(value);
+  return item;
+}
+async function request(path="",body) {
+  const response=await fetch("/api/engineering"+path,body===undefined ? {cache:"no-store"} : {
+    method:"POST",headers:{"X-AgentHub":"1","Content-Type":"application/json"},body:JSON.stringify(body)
+  });
+  const data=await response.json();
+  if (!response.ok || (data.error && !data.id)) throw Error(data.error || t("请求失败","Request failed"));
+  return data;
+}
+let cases={}, selected="", job=null, posting=false, fetching=false, revision=0, detailRevision=0;
+let caseKey="", jobsKey="", detailsKey="", armed="", timer;
+const controls=new Map(), drafts=new Map();
+let current=null;
+function remember() {
+  if (!current) return;
+  const draft=new Map();
+  for (const [key,item] of controls) draft.set(key,item.input.value);
+  drafts.set(current.id+"@"+current.digest,draft);
+}
+function buildForm() {
+  remember();
+  const id=rs("case").value;
+  current=Object.hasOwn(cases,id) ? cases[id] : null;
+  rs("params").replaceChildren();
+  controls.clear();
+  rs("manifest").replaceChildren();
+  rs("submit").disabled=!current?.available;
+  if (!current) {
+    rs("manifest").textContent=t("请先在本机注册工程。也可以打开拉杆示例。","Register a local case or open the axial bar example.");
+    rs("register").open=true;
+    return;
+  }
+  const c=current;
+  rs("manifest").append(el("div",[c.engine,c.entry].filter(Boolean).join(" · "),"mono"),el("small",c.id+" · "+c.digest.slice(0,12)));
+  if (!c.available) rs("manifest").append(el("div",c.reason || t("执行器不可用","Engine unavailable"),"bad"));
+  const saved=drafts.get(c.id+"@"+c.digest);
+  function field(key,spec,file=false) {
+    const label=el("label");
+    const name=spec.label || key;
+    label.append(el("span",name+(spec.unit ? " ("+spec.unit+")" : "")));
+    let input, read;
+    if (spec.type==="choice" || spec.type==="boolean") {
+      input=el("select");
+      const options=spec.type==="boolean" ? [true,false] : spec.choices;
+      options.forEach(value=>input.append(option(value,spec.type==="boolean" ? (value ? t("是","Yes") : t("否","No")) : value)));
+      read=()=>options.find(value=>String(value)===input.value);
+    } else {
+      input=el("input");
+      input.type="number";
+      input.step=spec.type==="integer" ? "1" : "any";
+      if (spec.type==="integer") {
+        input.min=Number.MIN_SAFE_INTEGER;
+        input.max=Number.MAX_SAFE_INTEGER;
+      }
+      if (spec.min!=null) input.min=spec.min;
+      if (spec.max!=null) input.max=spec.max;
+      read=()=>input.valueAsNumber;
+    }
+    if (file) label.className="wide";
+    input.id="rs-param-"+key;
+    input.required=true;
+    input.value=saved?.get(key) ?? String(spec.default);
+    controls.set(key,{input,read});
+    label.append(input);
+    rs("params").append(label);
+  }
+  for (const [key,spec] of Object.entries(c.parameters)) field(key,spec);
+  for (const [key,paths] of Object.entries(c.files || {}))
+    field(key,{type:"choice",choices:paths,default:paths[0],label:t("输入文件","Input file")+" · "+key},true);
+}
+function renderCases(data) {
+  const key=JSON.stringify(data);
+  if (key===caseKey) return;
+  const list=Object.values(data), saved=rs("case").value;
+  cases=data;
+  const pick=Object.hasOwn(cases,saved) ? saved : (list.find(c=>c.available) || list[0])?.id || "";
+  const items=list.map(c=>option(c.id,c.label+" · "+c.engine+(c.available?"":t("（不可用）"," (unavailable)"))));
+  rs("case").replaceChildren(...(items.length ? items : [option("",t("暂无已注册工程","No registered cases"))]));
+  rs("case").value=pick;
+  buildForm();
+  caseKey=key;
+}
+function renderJobs(jobs) {
+  const key=JSON.stringify([selected,jobs]);
+  if (key===jobsKey) return;
+  const queue=rs("jobs"), scroll=queue.scrollTop;
+  rs("count").textContent=t("进行中 ","Active ")+jobs.filter(active).length+" / "+jobs.length;
+  rs("projects").replaceChildren(...[...new Set(jobs.map(j=>j.project))].map(x=>option(x)));
+  const buttons=jobs.map(j=>{
+    const button=el("button",null,"job");
+    button.setAttribute("aria-pressed",String(j.id===selected));
+    const name=el("div",j.project);
+    name.append(el("small",j.case_label || j.case_id || t("拉杆示例","Axial bar")));
+    const info=el("div",j.engine,"sub");
+    info.append(el("small",when(j.created_at)));
+    button.append(name,info,badge(j.status));
+    button.title=j.id;
+    button.onclick=()=>loadJob(j.id,true);
+    return button;
+  });
+  queue.replaceChildren(...(buttons.length ? buttons : [el("span",t("提交计算后，任务将在这里显示。","Submitted jobs will appear here."),"sub")]));
+  queue.scrollTop=scroll;
+  jobsKey=key;
+}
+function curve(name,points) {
+  const figure=el("figure");
+  figure.append(el("figcaption",name+" · "+points.length+t(" 个点"," points")));
+  if (!points.length) return figure;
+  const svg=(tag,attrs,text)=>{
+    const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for (const [attr,value] of Object.entries(attrs)) node.setAttribute(attr,value);
+    if (text!=null) node.textContent=text;
+    return node;
+  };
+  const graph=svg("svg",{viewBox:"0 0 540 190",role:"img","aria-label":name});
+  const axes=[0,1].map(i=>{
+    let low=Infinity, high=-Infinity;
+    for (const p of points) { low=Math.min(low,p[i]);high=Math.max(high,p[i]); }
+    const unit=Math.max(Math.abs(high),Math.abs(low)) || 1;
+    const scale=v=>high===low ? .5 : (v/unit-low/unit)/(high/unit-low/unit);
+    return {low,high,scale};
+  });
+  const [x,y]=axes;
+  const xy=([a,b])=>[96+x.scale(a)*420,150-y.scale(b)*130];
+  for (const v of [20,85,150]) graph.append(svg("line",{x1:96,x2:516,y1:v,y2:v,stroke:"var(--line)"}));
+  const tick=(px,py,anchor,value)=>graph.append(svg("text",{x:px,y:py,"text-anchor":anchor},Number(value.toPrecision(5))));
+  tick(88,24,"end",y.high);
+  if (y.low!==y.high) tick(88,154,"end",y.low);
+  tick(96,176,"start",x.low);
+  if (x.low!==x.high) tick(516,176,"end",x.high);
+  graph.append(svg("polyline",{points:points.map(p=>xy(p).join(",")).join(" "),stroke:"var(--link)","stroke-width":2,fill:"none"}));
+  if (points.length<=100) for (const p of points) {
+    const [cx,cy]=xy(p), dot=svg("circle",{cx,cy,r:3,fill:"var(--link)"});
+    dot.append(svg("title",{},p.map(fmt).join(", ")));
+    graph.append(dot);
+  }
+  figure.append(graph);
+  return figure;
+}
+function matrix(name,rows) {
+  const box=el("div"), scroll=el("div",null,"scroll"), table=el("table"), body=el("tbody");
+  scroll.tabIndex=0;
+  box.append(el("h3",name+" · "+rows.length+" × "+(rows[0]?.length ?? 0)));
+  table.append(body);
+  scroll.append(table);
+  box.append(scroll);
+  const prev=el("button",t("上一页","Previous")), next=el("button",t("下一页","Next")), line=el("small");
+  const size=Math.min(100,Math.ceil(2048/(rows[0]?.length || 1)));
+  function page(start) {
+    body.replaceChildren();
+    for (const row of rows.slice(start,start+size)) {
+      const tr=el("tr");
+      for (const value of row) tr.append(el("td",fmt(value)));
+      body.append(tr);
+    }
+    line.textContent=(start+1)+"–"+Math.min(rows.length,start+size)+" / "+rows.length;
+    prev.disabled=!start;
+    next.disabled=start+size>=rows.length;
+    prev.onclick=()=>page(start-size);
+    next.onclick=()=>page(start+size);
+    scroll.scrollTop=0;
+  }
+  page(0);
+  if (rows.length>size) {
+    const buttons=el("div",null,"row");
+    buttons.append(prev,line,next);
+    box.append(buttons);
+  }
+  return box;
+}
+function disarm() {
+  armed="";
+  clearTimeout(timer);
+  rs("cancel").textContent=t("取消任务","Cancel job");
+}
+function renderDetail(j) {
+  rs("detail-error").textContent=j.error || "";
+  const key=JSON.stringify(j);
+  if (detailsKey===key) return;
+  rs("title").textContent=j.case_label || j.case_id || t("拉杆示例","Axial bar");
+  rs("state").replaceChildren(badge(j.status));
+  rs("empty").hidden=true;
+  rs("detail").hidden=false;
+  rs("cancel").hidden=!["queued","running"].includes(j.status);
+  rs("retry").hidden=!j.can_retry;
+  const manifest=Object.hasOwn(cases,j.case_id) ? cases[j.case_id] : null;
+  const labels=j.metric_specs || (manifest && manifest.digest===j.digest ? manifest.metrics : {});
+  const result=rs("result");
+  result.replaceChildren();
+  function metric(label,value,unit) {
+    const card=el("div",null,"inset");
+    card.append(el("small",label),el("b",fmt(value)+(unit ? " "+unit : "")));
+    result.append(card);
+  }
+  if (!j.case_id && j.value!=null) metric(t("位移","Displacement"),j.value,"mm");
+  for (const [k,v] of Object.entries(j.metrics || {})) {
+    const spec=labels?.[k];
+    metric(spec?.label || k,v,spec?.unit);
+  }
+  rs("curves").replaceChildren(...Object.entries(j.curves || {}).map(([k,v])=>curve(k,v)));
+  rs("matrices").replaceChildren(...Object.entries(j.matrices || {}).map(([k,v])=>matrix(k,v)));
+  rs("artifacts").replaceChildren();
+  if (j.artifacts?.length) rs("artifacts").append(el("h3",t("产物文件","Artifacts")));
+  for (const item of j.artifacts || []) {
+    const line=el("div",item.name+" · "+item.size+" B");
+    line.append(el("small","SHA-256 "+item.sha256,"mono sub"));
+    rs("artifacts").append(line);
+  }
+  const info=rs("info");
+  info.replaceChildren();
+  const field=(k,v)=>info.append(el("dt",k),el("dd",v || "—","mono"));
+  field(t("项目","Project"),j.project);
+  field(t("任务编号","Job ID"),j.id);
+  if (j.digest) field(t("工程指纹","Case digest"),j.digest);
+  field(t("执行环境","Environment"),[j.engine,j.version].filter(Boolean).join(" · "));
+  field(t("开始时间","Started"),when(j.started_at));
+  field(t("结束时间","Ended"),when(j.ended_at));
+  field(t("工作目录","Folder"),j.folder);
+  rs("json").textContent=JSON.stringify(j.params);
+  rs("log").textContent=j.log || t("暂无日志","No log output");
+  detailsKey=key;
+}
+let latest=[];
+async function loadJob(id,manual=false) {
+  if (!id) return;
+  if (selected!==id) {
+    selected=id;
+    job=null;
+    detailsKey="";
+    disarm();
+    rs("detail").hidden=true;
+    rs("title").textContent=t("任务详情","Job details");
+    rs("state").replaceChildren();
+    rs("detail-error").textContent="";
+    renderJobs(latest);
+  }
+  const seq=++detailRevision;
+  try {
+    const result=await request("/"+encodeURIComponent(id));
+    if (seq!==detailRevision || selected!==id) return;
+    renderDetail(result);
+    job=result;
+    if (manual) rs("title").scrollIntoView({block:"nearest"});
+  } catch (e) {
+    if (seq===detailRevision) rs("detail-error").textContent=e.message;
+  }
+}
+async function refresh(force=false) {
+  const seq=++revision;
+  fetching=true;
+  try {
+    const data=await request();
+    if (revision!==seq) return;
+    rs("error").textContent="";
+    rs("limits").textContent=t("并行上限 ","Parallel jobs ")+data.limits.parallel+" · "+t("线程上限 ","Thread limit ")+data.limits.threads;
+    renderCases(data.cases || {});
+    latest=data.jobs;
+    renderJobs(latest);
+    const id=selected || latest[0]?.id;
+    if (id && (force || !job || active(job) || latest.some(j=>j.id===id && j.can_retry!==job.can_retry))) await loadJob(id);
+  } catch (e) {
+    if (revision===seq) rs("error").textContent=e.message;
+  } finally {
+    if (revision===seq) fetching=false;
+  }
+}
+async function write(path,body) {
+  if (posting) return;
+  revision++;
+  detailRevision++;
+  disarm();
+  posting=true;
+  for (const key of ["fields","retry","cancel","refresh"]) rs(key).disabled=true;
+  const notice=rs("notice");
+  notice.textContent="";
+  try {
+    const result=await request(path,body);
+    notice.className="ok";
+    notice.textContent=path.endsWith("/cancel") ? t("已请求取消","Cancellation requested") : t("已提交","Submitted");
+    await loadJob(result.id);
+    await refresh();
+  } catch (e) {
+    notice.className="bad";
+    notice.textContent=e.message;
+  } finally {
+    posting=fetching=false;
+    for (const key of ["fields","retry","cancel","refresh"]) rs(key).disabled=false;
+  }
+}
+rs("form").onsubmit=async ev=>{
+  ev.preventDefault();
+  if (posting || !current?.available || !rs("form").reportValidity()) return;
+  const project=rs("project").value.trim();
+  if (!project) {
+    rs("notice").className="bad";
+    rs("notice").textContent=t("请输入项目名称","Enter a project name");
+    rs("project").focus();
+    return;
+  }
+  const params=Object.fromEntries([...controls].map(([key,v])=>[key,v.read()]));
+  await write("",{project,case_id:current.id,engine:current.engine,params,
+    threads:rs("threads").valueAsNumber,timeout_sec:rs("timeout").valueAsNumber,priority:rs("priority").valueAsNumber});
+};
+rs("cancel").onclick=async()=>{
+  if (posting || !job || !["queued","running"].includes(job.status)) return;
+  if (armed!==job.id) {
+    disarm();
+    armed=job.id;
+    rs("cancel").textContent=t("再次点击确认取消","Click again to cancel");
+    timer=setTimeout(disarm,5000);
+    return;
+  }
+  await write("/"+encodeURIComponent(job.id)+"/cancel",{});
+};
+rs("retry").onclick=async()=>{
+  if (job?.can_retry) await write("/"+encodeURIComponent(job.id)+"/retry",{});
+};
+rs("case").onchange=buildForm;
+rs("refresh").onclick=()=>refresh(true);
+refresh();
+setInterval(()=>{if (!document.hidden && !posting && !fetching) refresh();},5000);
+</script>
+</body>
+</html>

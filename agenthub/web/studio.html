@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>科研工作流 · AgentHub</title>
+<link rel="stylesheet" href="/static/studio/studio.css"></head>
+<body translate="no">
+<header>
+  <a class="brand" href="/engineering" data-tip="返回工程计算|Back to engineering"><i data-icon="branch"></i><b data-en="Workflows">科研工作流</b></a>
+  <input id="project" maxlength="80" aria-label="项目名称" value="悬臂梁联合仿真">
+  <span class="space"></span>
+  <button id="library-toggle" class="mobile" data-icon="library" data-tip="节点库|Library"></button>
+  <button id="undo" data-icon="undo" data-tip="撤销 Ctrl+Z|Undo Ctrl+Z"></button>
+  <button id="redo" data-icon="redo" data-tip="重做 Ctrl+Y|Redo Ctrl+Y"></button>
+  <div class="menu"><button id="file" aria-expanded="false"><span data-en="File">文件</span><i data-icon="down"></i></button>
+    <div id="actions" hidden>
+      <button id="save" data-en="Save in browser">保存到本机浏览器</button>
+      <button id="load" data-en="Open saved graph">打开本机存档</button>
+      <button id="export" data-en="Download graph">下载工作流</button>
+      <button id="open" data-en="Open file">打开文件</button>
+      <button id="code" data-en="Edit JSON">编辑 JSON</button>
+      <a href="/workflows/json" data-en="Classic editor">旧版编辑器</a>
+      <a href="/results" data-en="Results">结果管理</a>
+      <button data-lang-btn>English</button>
+    </div>
+  </div>
+  <button class="outline" id="generate" data-tip="用 Codex 生成工作流|Draft with Codex"><i data-icon="spark"></i><span data-en="Generate">生成工作流</span></button>
+  <button class="outline" id="batch" data-tip="迭代与扫描|Iterate or sweep"><i data-icon="repeat"></i><span data-en="Batch">迭代与扫描</span></button>
+  <button id="run" class="primary"><i data-icon="play"></i><span data-en="Run workflow">运行工作流</span></button>
+  <button id="inspector-toggle" class="mobile" data-icon="panel" data-tip="参数和记录|Inspector"></button>
+</header>
+<main>
+  <aside id="library">
+    <h2><span data-en="Node library">节点库</span><button class="close mobile" data-icon="x"></button></h2>
+    <label class="search"><i data-icon="search"></i><input id="filter" placeholder="搜索节点" aria-label="搜索节点"></label>
+    <div id="cases"></div>
+    <a class="add" href="/importer"><i data-icon="plus"></i><span data-en="Import a solver">导入自定义工程</span></a>
+    <h3 data-en="Templates">模板</h3>
+    <div id="templates"></div>
+    <footer><a href="/results"><i data-icon="plot"></i><span data-en="Compare results">结果管理</span></a>
+      <button id="help"><i data-icon="help"></i><span data-en="Canvas shortcuts">操作指南</span></button></footer>
+  </aside>
+  <section id="canvas" tabindex="0">
+    <div id="world"><svg id="wires" width="1" height="1"></svg><div id="nodes"></div></div>
+    <div id="tools">
+      <button id="fit" data-tip="适应视图 F|Fit F"><i data-icon="fit"></i><span data-en="Fit view">适应视图</span></button>
+      <button id="arrange" data-icon="layout" data-tip="自动排列|Auto layout"></button>
+      <button id="minus" data-icon="minus" data-tip="缩小|Zoom out"></button>
+      <button id="scale" data-tip="还原 100%|Reset zoom">100%</button>
+      <button id="plus" data-icon="plus" data-tip="放大|Zoom in"></button>
+    </div>
+    <svg id="map" width="132" height="84"></svg>
+    <div id="notice" role="status" hidden></div>
+    <div id="empty" hidden data-en="Add a solver from the library">从节点库选择工程，或拖到这里</div>
+  </section>
+  <aside id="inspector">
+    <nav><button id="properties" class="on" data-en="Parameters">参数</button><button id="history" data-en="Runs">运行记录</button><button class="close mobile" data-icon="x"></button></nav>
+    <form id="fields" onsubmit="return false"></form>
+    <div id="runs" hidden>
+      <select id="records" aria-label="运行记录"></select>
+      <div id="detail"></div>
+      <a href="/results" class="add" data-en="Compare and export">对比与导出</a>
+    </div>
+  </aside>
+</main>
+<dialog id="modal"><div class="row"><h2 id="modal-title"></h2><button class="close" data-icon="x"></button></div><div id="modal-body"></div><p id="modal-error" role="alert"></p><button id="apply" class="primary" data-en="Apply">应用</button></dialog>
+<input type="file" id="upload" accept=".json" hidden>
+<script src="/static/i18n.js"></script>
+<script src="/static/studio/graph.js"></script>
+<script src="/static/studio/planner.js"></script>
+<script src="/static/studio/batch.js"></script>
+<script src="/static/studio/studio.js"></script>
+</body></html>

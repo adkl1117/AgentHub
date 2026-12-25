@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多项目管理</title>
+<style>
+  :root { color-scheme:light; --bg:#f3f7fd; --panel:#fff; --ink:#0e2340; --muted:#516782;
+    --line:#dbe5f1; --link:#1760b8; --ok:#19714b; --warn:#91520c; --bad:#b43229; }
+  @media (prefers-color-scheme:dark) {
+    :root { color-scheme:dark; --bg:#0b1220; --panel:#121b2c; --ink:#e6eefa; --muted:#a3b4cc;
+      --line:#293952; --link:#8fbffc; --ok:#64d6a5; --warn:#f6bf7c; --bad:#ff9a94; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; color:var(--ink); background:var(--bg); font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+  main { max-width:1420px; margin:auto; padding:16px 26px; overflow-wrap:anywhere; }
+  button, input { font:inherit; border:1px solid var(--line); padding:6px 10px; border-radius:7px;
+    min-width:0; color:var(--ink); background:var(--panel); }
+  button { cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--link); }
+  button:disabled { opacity:.53; cursor:default; }
+  button.primary { color:var(--panel); background:var(--ink); border-color:var(--ink); }
+  h1, h2, p, fieldset { margin:0; }
+  h1 { font-size:18px; } h2 { font-size:15px; font-weight:600; }
+  .row, header { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; }
+  header h1, .row h2 { margin-right:auto; }
+  .columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(288px,28%); gap:16px; }
+  .columns > * { min-width:0; }
+  section { margin-top:14px; padding:16px; border-radius:12px; background:var(--panel); border:1px solid var(--line); }
+  .sub, small, th, td::before, code { font-size:12px; color:var(--muted); }
+  small, code { display:block; }
+  code { font-family:Consolas,monospace; }
+  .warn { color:var(--warn); } .bad { color:var(--bad); } .ok { color:var(--ok); }
+  fieldset { display:grid; min-width:0; gap:10px; padding:10px 0 0; border:0; }
+  label { display:grid; min-width:0; gap:4px; font-size:13px; }
+  .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; align-items:end; }
+  p, #port-report, [role=status]:not(:empty) { margin-top:8px; }
+  #port-path { margin-top:8px; padding:8px; border-radius:8px; background:var(--bg); }
+  .scroll { max-height:350px; overflow:auto; margin-top:10px; }
+  table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left; font-size:13px; font-variant-numeric:tabular-nums; }
+  th, td { padding:8px 6px; border-bottom:1px solid var(--line); }
+  th { position:sticky; top:0; background:var(--bg); }
+  th:first-child { width:28%; } #port-deliveries th:last-child { width:37%; }
+  td button { padding:4px 8px; }
+  @media (max-width:1000px) {
+    .columns { display:flex; flex-direction:column-reverse; gap:0; }
+    aside { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    main, section { padding:12px; }
+  }
+  @media (max-width:650px) {
+    aside, table, tbody, tr { display:block; }
+    thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+    td { display:grid; grid-template-columns:36% minmax(0,1fr); gap:6px; align-items:start; border:none; padding:3px; }
+    td::before { content:attr(data-label); }
+    tr { border-top:1px solid var(--line); padding:6px 0; }
+    td > div { min-width:0; }
+  }
+</style>
+</head>
+<body>
+<main translate="no">
+  <header>
+    <h1 data-en="Portfolio">多项目管理</h1>
+    <div class="row sub">
+      <span data-en="Parallel jobs">并行作业上限</span><b id="port-parallel">—</b>
+      <span data-en="Total threads">线程总上限</span><b id="port-cap">—</b>
+      <span data-en="Agent limit">代理并发上限</span><b id="port-agents">—</b>
+      <time id="port-time"></time>
+    </div>
+    <button id="port-refresh" data-en="Refresh">刷新</button>
+    <button id="port-lang" data-lang-btn>English</button>
+  </header>
+  <div id="port-error" class="bad" role="status"></div>
+  <div class="columns">
+    <div>
+      <section>
+        <h2 data-en="Engineering projects">工程项目</h2>
+        <p class="sub" data-en="Usage and reservations are in thread-seconds. Reservations equal threads multiplied by the timeout in seconds.">用量与预留均以线程秒计。每个作业按线程数乘以超时秒数预留。</p>
+        <div class="scroll" id="port-projects"></div>
+      </section>
+      <section>
+        <h2 data-en="Agent projects">协作项目</h2>
+        <p class="sub" data-en="Reported token usage excludes calls with missing data.">已知 token 用量不包含缺少用量记录的调用。</p>
+        <div class="scroll" id="port-collab"></div>
+      </section>
+    </div>
+    <aside>
+      <section>
+        <h2 data-en="Engineering resource policy">工程资源策略</h2>
+        <p class="sub" data-en="Higher priorities run first. Project priority takes precedence over job priority. Running jobs continue.">数值越大越优先。先比较项目优先级，再比较作业优先级。正在运行的作业会继续执行。</p>
+        <form id="port-form">
+          <fieldset id="port-fields">
+            <label><span data-en="Project name">项目名称</span><input id="port-project" list="port-options" maxlength="80" required autocomplete="off"></label>
+            <datalist id="port-options"></datalist>
+            <div class="pair">
+              <label><span data-en="Priority (1–9)">优先级（1–9）</span><input type="number" id="port-priority" min="1" max="9" value="5" required></label>
+              <label><span data-en="Thread limit">线程上限</span><input type="number" id="port-threads" min="1" max="4" value="4" required></label>
+            </div>
+            <label><span data-en="Thread-second budget (0 for unlimited)">线程秒预算（0 表示不限）</span>
+              <input type="number" id="port-budget" min="0" max="1000000000" value="0" required>
+            </label>
+            <button type="submit" class="primary" id="port-save" data-en="Save policy">保存策略</button>
+          </fieldset>
+        </form>
+        <div id="port-notice" role="status"></div>
+      </section>
+      <section>
+        <h2 data-en="Scheduled report">自动报告</h2>
+        <p class="sub" id="port-interval"></p>
+        <code id="port-path"></code>
+        <div id="port-report-error" class="bad" role="status"></div>
+        <button id="port-report" data-en="Generate report now">立即生成报告</button>
+        <div id="port-report-notice" role="status"></div>
+        <p class="sub" data-en="Use the local command line for backups and recovery. Store the archive securely.">备份与恢复需在本机命令行操作。请妥善保管备份文件。</p>
+        <code>python -m agenthub.backup --help</code>
+      </section>
+    </aside>
+  </div>
+  <section>
+    <h2 data-en="Delivery history">交付记录</h2>
+    <div class="scroll" id="port-deliveries"></div>
+  </section>
+</main>
+<script src="/static/i18n.js"></script>
+<script>
+"use strict";
+const port = key => document.getElementById("port-"+key);
+const en = I18N.lang === "en";
+const t = (zh,english) => en ? english : zh;
+if (en) {
+  document.title="Portfolio";
+  document.querySelectorAll("[data-en]").forEach(node => {node.textContent=node.dataset.en;});
+}
+port("lang").hidden = new URLSearchParams(location.search).has("embed");
+const fmt = value => value == null ? "—" : value.toLocaleString(I18N.loc,{maximumFractionDigits:3});
+const when = stamp => stamp ? new Date(stamp*1000).toLocaleString(I18N.loc) : "—";
+const budget = n => !n ? t("不限","Unlimited") : fmt(n);
+const statuses = {
+  done:t("已完成","Done"), failed:t("失败","Failed"), running:t("运行中","Running"),
+  timeout:t("超时","Timeout"), interrupted:t("中断","Interrupted"), cancelled:t("已取消","Cancelled"),
+  need_human:t("等待人工决定","Needs input"), queued:t("排队","Queued"),
+  review:t("审查","Review"), delivery:t("交付","Delivery"), handoff:t("交接","Handoff"),
+  accepted:t("通过","Accepted"), rejected:t("未通过","Rejected"), blocked:t("受阻","Blocked")
+};
+const kinds={job:t("工程作业","Job"),role:t("协作角色","Role"),study:t("参数扫描","Sweep")};
+function element(tag,text) {
+  const el=document.createElement(tag);
+  if (text!=null) el.textContent=text;
+  return el;
+}
+function pair(main,detail,style="") {
+  const box=element("div",main);
+  box.className=style;
+  if (detail) box.append(element("small",detail));
+  return box;
+}
+function portStatus(value) {
+  const style=["failed","timeout","rejected","interrupted"].includes(value) ? "bad"
+    : ["done","accepted"].includes(value) ? "ok" : "warn";
+  return pair(Object.hasOwn(statuses,value) ? statuses[value] : value,null,style);
+}
+function table(id,head,rows) {
+  const region=port(id), grid=element("table"), first=element("tr"), body=element("tbody");
+  if (!rows.length) {
+    region.replaceChildren(element("small",t("暂无记录","No records yet")));
+    return;
+  }
+  const top=element("thead");
+  for (const title of head) first.append(element("th",title));
+  top.append(first);
+  for (const row of rows) {
+    const tr=element("tr");
+    row.forEach((value,i)=>{
+      const cell=element("td");
+      cell.dataset.label=head[i];
+      cell.append(value);
+      tr.append(cell);
+    });
+    body.append(tr);
+  }
+  grid.append(top,body);
+  const scroll=region.scrollTop;
+  region.replaceChildren(grid);
+  region.scrollTop=scroll;
+}
+let projects=[], writing=false, loading=false, sequence=0;
+const cache=new Map();
+function changed(key,value) {
+  const json=JSON.stringify(value);
+  if (cache.get(key)===json) return false;
+  cache.set(key,json);
+  return true;
+}
+function populate(p) {
+  port("priority").value=p?.priority ?? 5;
+  port("threads").value=p?.threads ?? 4;
+  port("budget").value=p?.budget ?? 0;
+  port("notice").textContent="";
+}
+function edit(p) {
+  if (writing) return;
+  port("project").value=p.project;
+  populate(p);
+  port("priority").focus();
+  port("form").scrollIntoView({block:"nearest"});
+}
+function render(data) {
+  port("time").textContent=when(data.generated_at);
+  port("parallel").textContent=data.limits.parallel;
+  port("cap").textContent=data.limits.threads;
+  port("agents").textContent=data.limits.agents;
+  port("interval").textContent=t("自动生成间隔（秒）","Interval in seconds")+" · "+fmt(data.report.interval_sec);
+  port("path").textContent=data.report.path || t("尚未生成报告","No report yet");
+  port("report-error").textContent=data.report.error || "";
+  projects=data.projects;
+  if (changed("suggestions",projects.map(p=>p.project))) {
+    port("options").replaceChildren(...projects.map(p=>{
+      const opt=element("option"); opt.value=p.project;
+      return opt;
+    }));
+  }
+  if (changed("projects",projects)) table("projects",[
+    t("项目","Project"),t("预留 / 预算","Reserved / budget"),t("排队 / 运行","Queued / active"),
+    t("受阻","Blocked"),t("完成 / 失败","Done / failed"),t("操作","Action")
+  ],projects.map(p=>{
+    const btn=element("button",t("调整","Edit"));
+    btn.title=p.project;
+    btn.onclick=()=>edit(p);
+    return [
+      pair(p.project,t("优先级 ","Priority ")+p.priority+" · "+p.threads+t(" 线程"," threads")),
+      pair(fmt(p.reserved)+" / "+budget(p.budget),t("已用 ","Used ")+fmt(p.used)),
+      fmt(p.queued)+" / "+fmt(p.running),pair(fmt(p.blocked),null,p.blocked?"warn":""),
+      pair(fmt(p.done)+" / "+fmt(p.failed),null,p.failed?"bad":""),btn
+    ];
+  }));
+  if (changed("collab",data.collab)) table("collab",[
+    t("项目","Project"),t("状态","Status"),t("优先级","Priority"),
+    t("用量 / 预算","Tokens / budget"),t("用量缺失","Missing usage")
+  ],data.collab.map(p=>[pair(p.title,p.project_id),portStatus(p.status),fmt(p.priority),
+    fmt(p.tokens_used)+" / "+budget(p.token_budget),pair(fmt(p.missing_tokens),null,p.missing_tokens?"warn":"")]));
+  if (changed("deliveries",data.deliveries)) table("deliveries",[
+    t("项目 / 编号","Project / ID"),t("类型","Type"),t("状态","Status"),t("时间","Time"),t("摘要","Summary")
+  ],data.deliveries.map(d=>[pair(d.project,d.id),Object.hasOwn(kinds,d.kind)?kinds[d.kind]:d.kind,portStatus(d.status),
+    when(d.at),d.summary || "—"]));
+}
+async function request(path="",body) {
+  const response=await fetch("/api/portfolio"+path,body===undefined ? {cache:"no-store"} : {
+    method:"POST",headers:{"X-AgentHub":"1","Content-Type":"application/json"},body:JSON.stringify(body)
+  });
+  const data=await response.json();
+  if (!response.ok || data.error) throw Error(data.error || t("请求失败","Request failed"));
+  return data;
+}
+async function refresh() {
+  const seq=++sequence;
+  loading=true;
+  try {
+    const data=await request();
+    if (seq!==sequence) return;
+    render(data);
+    port("error").textContent="";
+  } catch(err) {
+    if (seq===sequence) port("error").textContent=err.message;
+  } finally { if (seq===sequence) loading=false; }
+}
+async function post(path,body,notice,message) {
+  if (writing) return;
+  writing=true;
+  ++sequence;
+  port("fields").disabled=port("report").disabled=port("refresh").disabled=true;
+  notice.textContent="";
+  try {
+    await request(path,body);
+    notice.className="ok";
+    notice.textContent=message;
+  } catch(err) {
+    notice.className="bad";
+    notice.textContent=err.message;
+  } finally {
+    port("fields").disabled=port("report").disabled=port("refresh").disabled=false;
+    writing=false;
+    await refresh();
+  }
+}
+port("project").oninput=()=>{
+  const project=projects.find(p=>p.project===port("project").value.trim());
+  if (project) populate(project);
+};
+port("form").oninput=()=>{port("notice").textContent="";};
+port("form").onsubmit=event=>{
+  event.preventDefault();
+  const project=port("project").value.trim();
+  if (!project) {
+    port("notice").className="bad";
+    port("notice").textContent=t("请填写项目名称","Enter a project name");
+    return;
+  }
+  if (!port("form").reportValidity()) return;
+  return post("/policy",{project,priority:port("priority").valueAsNumber,threads:port("threads").valueAsNumber,
+    budget:port("budget").valueAsNumber},port("notice"),t("策略已保存","Policy saved"));
+};
+port("report").onclick=()=>post("/report",{},port("report-notice"),t("报告已生成","Report generated"));
+port("refresh").onclick=refresh;
+refresh();
+setInterval(()=>{if (!document.hidden && !writing && !loading) refresh();},5000);
+</script>
+</body>
+</html>

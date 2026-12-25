@@ -45,6 +45,7 @@
     "tokens_cumulative": true,
     "_说明": "参数已用 codex-cli 0.171 的 codex exec --help 核对：--sandbox、--output-last-message、末尾 '-' 从标准输入读任务；resume_cmd 是续跑用的完整命令（用于 hub_continue）：exec 的选项写在 resume 子命令之前，{mode_args} 处会展开成 readonly_args/write_args，tail 仍追加在最后。需在本机用 codex exec resume --help 核对 `codex exec <选项> resume <id> -` 这个顺序是否可用（--sandbox、--output-last-message、-p、从标准输入读任务）；不支持就调整顺序或删掉 resume_cmd/session_from 让 hub_continue 改走信箱。",
     "default_model": "gpt-6.3-astra",
+    "mode_models": {"economy": "gpt-6.1-sol"},
     "default_effort": "medium",
     "default_effort_readonly": "high",
     "team": {

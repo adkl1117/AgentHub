@@ -45,8 +45,11 @@ DEFAULTS = {
 
 
 def load_rules(path: Path) -> dict[str, Any]:
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+    with open(path, encoding="utf-8-sig") as f:
+        rules = json.load(f)
+    if not isinstance(rules, dict):
+        raise ValueError("rules.json 顶层必须是对象")
+    return rules
 
 
 def _clip(text: str, n: int) -> str:
@@ -63,6 +66,20 @@ def parse_tag(text: str, tag: str) -> str | None:
     """从输出里找最后一个 `TAG: 值`，比如 OUTCOME: need_code。"""
     m = re.findall(rf"{tag}\s*[:：]\s*([a-z_]+)", text or "", re.IGNORECASE)
     return m[-1].lower() if m else None
+
+
+def _review_verdict(result: dict) -> str | None:
+    """审查只认结构化回执或独立结论行。正文引用的通过示例不能放行合并。"""
+    outcome = result.get("outcome")
+    if outcome and outcome not in ("pass", "changes"):
+        return None
+    lines = (result.get("output") or "").strip().splitlines()
+    last = lines[-1].strip().strip("*`").strip() if lines else ""
+    tag = re.fullmatch(r"VERDICT\s*[:：]\s*(pass|changes)", last, re.I)
+    votes = {outcome, tag[1].lower() if tag else None}
+    if "changes" in votes:
+        return "changes"
+    return "pass" if "pass" in votes else None
 
 
 def _expand_project(p: Any) -> Any:
@@ -127,6 +144,30 @@ class Automation:
         return {k: _expand_project(v) for k, v in (self.cfg.get("projects") or {}).items()
                 if not k.startswith("_")}
 
+    def _project_error(self, name: str, worktree: str = "") -> str:
+        """旧配置可能把同名数据目录当成要改代码、合并或推送的仓库。"""
+        if name != "agenthub":
+            return ""
+        path = (self.projects.get(name) or {}).get("path")
+        try:
+            if path and Path(path).is_dir():
+                root = Path(path).resolve()
+                data_home = root == self.s.home.resolve() or (root / "data" / "hub.db").is_file()
+                if not data_home or root == REPO_ROOT.resolve():
+                    # 修正旧配置不会移动既有工单。拒绝在旧库的 worktree 继续写入、合并或清理。
+                    if worktree:
+                        def common_dir(p):
+                            common = gitops._git(p, "rev-parse", "--git-common-dir").strip()
+                            return (Path(p) / common).resolve()
+                        if common_dir(root) != common_dir(worktree):
+                            return "agenthub 工单工作目录属于其他仓库，请核对旧工单后重新提交"
+                    return ""
+        except gitops.GitError:
+            return "无法确认 agenthub 工单工作目录所属仓库，请核对旧工单后重新提交"
+        except (OSError, RuntimeError, TypeError, ValueError):
+            pass
+        return "agenthub 仓库路径缺失或指向旧数据目录，请在 rules.json 将 projects.agenthub.path 改为 {code}"
+
     @property
     def rules(self) -> list[dict]:
         return list(self.cfg.get("rules") or [])
@@ -144,7 +185,7 @@ class Automation:
         return None
 
     def pick_platform(self, tier: str, exclude: tuple[str, ...] = ()) -> str | None:
-        """按难度档位挑平台：按配置顺序，跳过没装的、要排除的、和 5 小时限额快用完的。"""
+        """按配置顺序挑平台，任一额度窗口达到 90% 时优先选其他候选。"""
         if isinstance(exclude, str):
             exclude = (exclude,)
         cands = [p for p in (self.cfg.get("tiers") or {}).get(tier, [])
@@ -157,8 +198,12 @@ class Automation:
             lim = {}
 
         def hot(p: str) -> bool:
-            w = (lim.get(p.split("-")[0]) or {}).get("five_hour") or {}
-            return isinstance(w.get("used"), (int, float)) and w["used"] >= 90
+            limits = lim.get(p) or {}  # codex-deepseek 和 codex 分开核算
+            for key in ("five_hour", "seven_day"):
+                w = limits.get(key) or {}
+                if not w.get("stale") and isinstance(w.get("used"), (int, float)) and w["used"] >= 90:
+                    return True
+            return False
 
         cool = [p for p in cands if not hot(p)]
         return (cool or cands)[0]
@@ -178,6 +223,8 @@ class Automation:
             return {"error": f"正文超过 {self.s.max_event_chars} 字，请精简或写进文件后给路径"}
         if project and project not in self.projects:
             return {"error": f"未知项目 {project}，可选 {sorted(self.projects)}"}
+        if error := self._project_error(project):
+            return {"error": error}
         assignee = str(event.get("assignee") or "").strip()
         if assignee and assignee not in self.hub.specs:
             return {"error": f"未知处理人 {assignee}，可选 {sorted(self.hub.specs)}"}
@@ -319,6 +366,8 @@ class Automation:
         if not t:
             return
         try:
+            if error := self._project_error(t["project"], t.get("worktree")):
+                return self._finish(t, "need_human", error)
             stage = t["stage"]
             if stage == "triage":
                 await self._triage(t)
@@ -381,6 +430,22 @@ class Automation:
         self.s.home.mkdir(parents=True, exist_ok=True)
         return str(self.s.home)
 
+    def _delivery(self, t: dict) -> str:
+        """最近一次提交检查的交付。跳过重审、派发失败及没有交付的重试。"""
+        committed = False
+        for step in reversed(self.store.steps(t["trace_id"])):
+            if step["stage"] not in ("code", "fix"):
+                continue
+            if step["kind"] == "commit" and step["status"] in ("commit", "no_change"):
+                committed = True
+            if committed and step["kind"] == "run":
+                return step["call_id"] if step["status"] == "done" else ""
+        return ""
+
+    def _assess(self, t: dict, decision: str, note: str) -> None:
+        if call_id := self._delivery(t):
+            self.store.record_acceptance(call_id, decision, note[:1000], by=f"automation:{t['stage']}")
+
     async def _dispatch(self, t: dict, platform: str, task: str, cwd: str,
                         write: bool = False) -> dict[str, Any] | None:
         """派一个 agent 并等它结束。超出预算时直接转人工并返回 None。"""
@@ -401,6 +466,8 @@ class Automation:
             self.store.set_status(DISPATCHER_ID, "idle")
             return {"status": "failed", "output": r["error"], "summary": r["error"],
                     "outcome": None, "platform": platform, "agent_id": ""}
+        if t["stage"] == "fix" and (prior := self._delivery(t)):
+            self.store.link_rework(r["call_id"], prior)
         self._handler(t, f"{platform}|{r['sub_agent_id']}")
         res = {"status": "running"}
         try:
@@ -412,7 +479,9 @@ class Automation:
         agent = self.store.agent(r["sub_agent_id"]) or {}
         tokens = call.get("tokens") or 0
         out = res.get("output") or ""
-        outcome = agent.get("outcome") or parse_tag(out, "OUTCOME")
+        outcome = agent.get("outcome")
+        if not outcome and t["stage"] != "review":
+            outcome = parse_tag(out, "OUTCOME")
         res["summary"] = strip_tags(res.get("summary") or "")
         self.store.update_ticket(t["trace_id"], runs=t["runs"] + 1, tokens=t["tokens"] + tokens,
                                  last_platform=platform)
@@ -460,7 +529,9 @@ class Automation:
             return
         if res["status"] != "done" or res["outcome"] == "failed":
             return self._retry(t, res["summary"] or res["status"])
-        oc = res["outcome"] or "ok"
+        oc = res["outcome"]
+        if oc not in ("ok", "need_code", "need_human"):
+            return self._retry(t, "核实缺少有效的 OUTCOME 回执")
         if oc == "need_code":
             proj = self.projects.get(t["project"])
             if t["mode"] not in CODE_MODES:
@@ -481,6 +552,8 @@ class Automation:
         if not t["worktree"]:
             path, branch, base = gitops.create_worktree(proj["path"], t["trace_id"],
                                                         proj.get("base", "main"), self.s.work_dir)
+            if error := self._project_error(t["project"], path):
+                return self._finish(t, "need_human", error)
             self.store.update_ticket(t["trace_id"], worktree=path, branch=branch, base=base)
             t.update(worktree=path, branch=branch, base=base)
             self.store.add_step(t["trace_id"], "commit", stage=t["stage"], status="branch",
@@ -509,7 +582,7 @@ class Automation:
         res = await self._dispatch(t, platform, task, t["worktree"], write=True)
         if res is None:
             return
-        if res["status"] != "done" or res["outcome"] == "failed":
+        if res["status"] != "done" or res["outcome"] != "ok":
             return self._retry(t, res["summary"] or res["status"])
         committed = gitops.commit_all(t["worktree"], _clip(f"{t['title']} [{t['trace_id']}]", 72),
                                       author=f"AgentHub ({platform})")
@@ -547,43 +620,71 @@ class Automation:
                             ref=str(log))
         if ok:
             return self._next(t, "review")
+        self._assess(t, "changes", f"完整检查失败，见 {log.name}")
         self._send_back(t, f"完整检查没有通过，下面是最后的输出：\n{tail}", "检查失败")
 
-    # ---- 阶段：换人审查 ----
+    # ---- 阶段：新会话只读审查 ----
+    def _review_policy(self, rule: dict) -> str:
+        # 旧的多平台配置沿用跨平台要求。纯 Codex 配置可独立完成整张工单。
+        tier = rule.get("review_tier", "review")
+        reviewers = (self.cfg.get("tiers") or {}).get(tier, [])
+        default = "independent" if reviewers == ["codex"] else "cross_platform"
+        return rule.get("review_policy", self.cfg.get("review_policy", default))
+
     async def _review(self, t: dict) -> None:
-        platform = self.pick_platform(self._rule(t["rule_id"]).get("review_tier", "review"),
-                                      exclude=(t["author_platform"], t["avoid_platform"]))
+        rule = self._rule(t["rule_id"])
+        policy = self._review_policy(rule)
+        if policy not in ("independent", "cross_platform"):
+            return self._finish(t, "need_human", "未知 review_policy，请核对 rules.json")
+        excluded = {t["avoid_platform"]}
+        if policy == "cross_platform":
+            excluded.add(t["author_platform"])
+            excluded.update(s["platform"] for s in self.store.steps(t["trace_id"])
+                            if s["kind"] == "run" and s["stage"] in ("code", "fix"))
+        platform = self.pick_platform(rule.get("review_tier", "review"), exclude=tuple(excluded))
         if not platform:
-            return self._finish(t, "need_human", f"没有和作者（{t['author_platform']}）不同的审查平台")
+            return self._finish(t, "need_human", f"没有满足 {policy} 要求的审查平台")
         diff = gitops.diff(t["worktree"], t["base"])
+        if not diff.strip():
+            return self._finish(t, "need_human", "没有可供审查的改动，请核对工单分支")
+        checked = next((s["status"] for s in reversed(self.store.steps(t["trace_id"]))
+                        if s["kind"] == "check"), None) == "pass"
+        checks = "完整检查已通过" if checked else "无完整检查通过记录，请核对测试证据"
         task = (self._header(t, "你是审查者，只读，不要修改任何文件。")
+                + f"\n{checks}。若 diff 被截断，请在工作目录核对完整改动，无法判断时报告 failed。\n"
                 + f"\n工单标题：{t['title']}\n作者平台：{t['author_platform']}\n作者说明：{t['summary']}\n"
                 + f"\n=== 改动（git diff）===\n{diff}\n=== 改动结束 ===\n"
                 + "\n检查改动是否正确、是否完成了标题里的事、有没有明显的 bug 或安全问题。"
                   "在 hub_done 的 summary 里写问题清单（<=500字，没有问题就写「没有问题」），"
                   "最后单独一行写 `VERDICT: pass` 或 `VERDICT: changes`，"
                   "并在 hub_done 里传 outcome=pass 或 changes。\n")
-        res = await self._dispatch(t, platform, task, t["worktree"])
+        # _dispatch 每次创建独立调用，不复用编写者的 session，也不传写授权。
+        res = await self._dispatch(t, platform, task, t["worktree"], write=False)
         if res is None:
             return
-        verdict = res["outcome"] if res["outcome"] in ("pass", "changes") else parse_tag(res["output"], "VERDICT")
+        verdict = _review_verdict(res)
         if res["status"] != "done" or verdict not in ("pass", "changes"):
             return self._retry(t, res["summary"] or "审查没有给出 VERDICT")
         self.store.add_step(t["trace_id"], "review", stage="review", status=verdict, platform=platform,
                             agent_id=res["agent_id"], summary=_clip(res["summary"], 300))
         self.store.update_ticket(t["trace_id"], avoid_platform="")
+        self._assess(t, "accepted" if verdict == "pass" else "changes",
+                     res["summary"].strip() or f"审查结论 {verdict}")
         if verdict == "changes":
             return self._send_back(t, f"审查（{platform}）提出的问题：\n{res['summary']}", "审查要求修改")
-        if t["mode"] == "auto_merge":
+        if t["mode"] == "auto_merge" and checked:
             self.store.add_step(t["trace_id"], "decision", stage="review", status="auto",
                                 summary=f"规则 {t['rule_id']} 允许自动合并")
             return self._next(t, "merge")
         self.store.update_ticket(t["trace_id"], stage="merge")
         t["stage"] = "merge"
-        self._finish(t, "need_human", f"检查和审查都通过了，等你决定是否合并分支 {t['branch']}")
+        reason = "检查和审查都通过了" if checked else "审查通过，但没有完整检查通过记录"
+        self._finish(t, "need_human", f"{reason}，等你决定是否合并分支 {t['branch']}")
 
     # ---- 阶段：合并 / 合并后复检 / 撤销（都只动本地仓库）----
     def _cleanup(self, t: dict, delete_branch: bool) -> None:
+        if self._project_error(t["project"], t.get("worktree")):
+            return
         proj = self.projects.get(t["project"])
         if not proj or not t["worktree"]:
             return
@@ -658,9 +759,10 @@ class Automation:
         stage, has_branch = t["stage"], bool(t.get("worktree") or t.get("branch"))
         close = o("close", "结案", "不再处理，清理工作目录（分支保留）")
         if stage == "merge":
+            independent = self._review_policy(self._rule(t["rule_id"])) == "independent"
             return [o("merge", "批准合并", "合进本地主分支，再跑一遍检查"),
                     o("fix", "退回修改", "把你的意见交给写代码的 agent", True),
-                    o("rereview", "换人重审", "换一个平台重新审查"), close]
+                    o("rereview", "换人重审", "另开只读会话重新审查" if independent else "换一个平台重新审查"), close]
         if stage == "verify":
             return [o("revert", "撤销合并", "git revert 这次合并，主分支回到合并前"),
                     o("close", "保留合并并结案", "你自己处理复检失败的问题")]
@@ -737,7 +839,8 @@ class Automation:
             self._next(t, "fix", fix_rounds=t["fix_rounds"] + 1,
                        feedback=f"用户的修改意见：\n{note}")
         elif action == "rereview":
-            self._next(t, "review", avoid_platform=t["last_platform"])
+            avoid = "" if self._review_policy(rule) == "independent" else t["last_platform"]
+            self._next(t, "review", avoid_platform=avoid)
         elif action in ("retry", "switch"):
             f: dict[str, Any] = {"bonus_runs": t["bonus_runs"] + 4,
                                  "bonus_tokens": t["bonus_tokens"] + (rule["token_budget"] or 0)}
@@ -760,6 +863,8 @@ class Automation:
 
     # ------------------------------------------------------------ 第 4 期：发布、推送
     def release(self, project: str, tag: str = "", allow_empty: bool = False) -> dict[str, Any]:
+        if error := self._project_error(project):
+            return {"error": error}
         proj = self.projects.get(project)
         if not proj or not Path(proj["path"]).is_dir():
             return {"error": f"未知项目或路径不存在：{project}"}
@@ -780,6 +885,8 @@ class Automation:
 
     def push(self, project: str) -> dict[str, Any]:
         """把本地主分支和 tag 推到 origin。只由控制台上你点的按钮触发。"""
+        if error := self._project_error(project):
+            return {"error": error}
         proj = self.projects.get(project)
         if not proj or not Path(proj["path"]).is_dir():
             return {"error": f"未知项目或路径不存在：{project}"}

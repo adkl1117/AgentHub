@@ -8,3 +8,27 @@ logs/
 .agenthub/
 work/
 *.bundle
+
+# Local research projects, exports and machine-specific settings.
+# Keep the synthetic fixtures in examples/research/ under version control.
+/research/
+/backups/
+/*.zip
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+/config/engines.json
+/config/scope.json
+/.env.*
+!/.env.example
+/.pytest_cache/
+/node_modules/
+/build/
+/dist/
+
+# Local screenshots and verification notes
+/*.png
+/如何验证*.md
+/更新到侧边栏版并跑协作演示.md

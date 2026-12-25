@@ -1,0 +1,18 @@
+{
+  "id": "cantilever",
+  "label": "悬臂梁端部挠度",
+  "engine": "kratos",
+  "entry": "solve.py",
+  "parameters": {
+    "elements": {"label": "单元数", "type": "integer", "default": 8, "min": 1, "max": 256},
+    "length": {"label": "梁长", "unit": "mm", "type": "number", "default": 1000, "min": 1, "max": 100000},
+    "young": {"label": "杨氏模量", "unit": "MPa", "type": "number", "default": 210000, "min": 1, "max": 10000000},
+    "inertia": {"label": "截面二次矩", "unit": "mm⁴", "type": "number", "default": 540000, "min": 0.001, "max": 1e15},
+    "force": {"label": "端部集中力", "unit": "N", "type": "number", "default": 100, "min": 0.001, "max": 1e7}
+  },
+  "metrics": {
+    "tip": {"label": "端部挠度", "unit": "mm"},
+    "slope": {"label": "端部转角", "unit": "rad"}
+  },
+  "artifacts": ["deflection.csv"]
+}

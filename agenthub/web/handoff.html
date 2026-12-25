@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>项目交接</title>
+<style>
+  :root { color-scheme: light; --bg:#f3f7fd; --panel:#fff; --ink:#0e2340; --muted:#516782;
+    --line:#dbe5f1; --link:#1760b8; --ok:#19714b; --warn:#91520c; --bad:#b43229; }
+  @media (prefers-color-scheme:dark) {
+    :root { color-scheme: dark; --bg:#0b1220; --panel:#121b2c; --ink:#e6eefa; --muted:#a3b4cc;
+      --line:#293952; --link:#8fbffc; --ok:#64d6a5; --warn:#f6bf7c; --bad:#ff9a94; }
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; color:var(--ink); background:var(--bg); font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+  main { max-width:1400px; margin:auto; padding:16px 26px; overflow-wrap:anywhere; }
+  button, select, textarea { font:inherit; border:1px solid var(--line); padding:6px 10px; border-radius:7px;
+    min-width:0; color:var(--ink); background:var(--panel); }
+  button, summary { cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--link); }
+  button:disabled { opacity:.53; cursor:default; }
+  button.primary { color:var(--panel); background:var(--ink); border-color:var(--ink); }
+  h1, h2, p, dl, dd, ul, ol, fieldset { margin:0; }
+  h1 { font-size:18px; } h2, summary { font-size:15px; font-weight:600; }
+  header, .row { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; }
+  header select { flex:1; max-width:100%; }
+  #hf-status:not(:empty), #hf-save-status:not(:empty) { display:block; margin-top:8px; }
+  .card { margin-top:14px; padding:16px; border-radius:12px; background:var(--panel); border:1px solid var(--line); }
+  .columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(295px,32%); gap:16px; align-items:start; }
+  .columns > details { grid-column:2; grid-row:1; }
+  .columns > section { grid-column:1; grid-row:1; }
+  .sub, dt, small { color:var(--muted); font-size:12px; }
+  .ok, .current { color:var(--ok); } .unverified { color:var(--warn); } .bad, .stale, .missing { color:var(--bad); }
+  .tag { font-size:12px; padding:1px 8px; border-radius:20px; border:1px solid currentColor; }
+  .prose { white-space:pre-wrap; max-height:16rem; overflow:auto; }
+  #hf-summary, #hf-confirm { margin-top:10px; padding:10px 12px; background:var(--bg); border-left:3px solid var(--link); }
+  dl { display:grid; grid-template-columns:minmax(5em,max-content) minmax(0,1fr); gap:4px 14px; margin-top:8px; }
+  .mono { font-family:Consolas,monospace; font-size:12px; }
+  fieldset { display:grid; min-width:0; gap:10px; padding:12px 0 0; border:0; }
+  label { display:grid; gap:4px; font-size:13px; }
+  textarea { resize:vertical; width:100%; }
+  #hf-recovery { border-left:3px solid var(--warn); }
+  #hf-recovery .row, #hf-recovery p, #hf-issues:not(:empty) { margin-top:9px; }
+  #hf-issues { padding-left:20px; color:var(--warn); }
+  #hf-entries { list-style:none; padding:0 0 0 8px; margin-top:14px; }
+  #hf-entries > li { position:relative; border-left:2px solid var(--line); padding:0 0 18px 18px; }
+  #hf-entries > li::before { content:""; position:absolute; left:-6px; top:6px; width:10px; height:10px;
+    border-radius:50%; background:var(--link); }
+  #hf-entries > li:last-child { padding-bottom:0; }
+  #hf-entries .prose, #hf-entries details, #hf-entries p { margin-top:6px; }
+  #hf-entries summary { font-size:12px; font-weight:400; color:var(--muted); }
+  #hf-entries .file { background:var(--bg); padding:6px 9px; border-radius:6px; }
+  #hf-entries .file summary { color:var(--ink); }
+  @media(max-width:850px) {
+    .columns { display:flex; flex-direction:column; gap:0; align-items:stretch; }
+    main { padding:12px; } .card { padding:12px; }
+    header select { order:3; flex-basis:100%; } header { justify-content:space-between; }
+    dl { grid-template-columns:minmax(0,1fr); gap:1px; } dt:not(:first-child) { margin-top:4px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>项目交接</h1>
+    <select id="hf-project" aria-label="选择合作项目" disabled></select>
+    <button id="hf-refresh" type="button">刷新</button>
+    <button data-lang-btn id="hf-lang" translate="no">English</button>
+  </header>
+  <div id="hf-status" role="status"></div>
+  <div id="hf-content" hidden>
+    <section class="card">
+      <div class="row"><h2 id="hf-title" translate="no"></h2><span class="tag" id="hf-state"></span></div>
+      <dl id="hf-context"></dl>
+      <div id="hf-summary">
+        <div class="row"><b>交接摘要</b><span id="hf-summary-state"></span></div>
+        <div id="hf-summary-text" class="prose" translate="no"></div>
+      </div>
+    </section>
+    <section id="hf-recovery" class="card" hidden>
+      <h2>恢复预览</h2>
+      <dl id="hf-roles"></dl>
+      <ul id="hf-issues"></ul>
+      <p class="sub">恢复时保留已核实的交付，重派未完成项。重新派发还会重跑过期项和受影响的下游，可能产生额外用量。</p>
+      <div class="row">
+        <button id="hf-resume" type="button" class="primary">恢复项目</button>
+        <button id="hf-redispatch" type="button">重新派发</button>
+      </div>
+      <div id="hf-confirm" hidden>
+        <strong id="hf-prompt"></strong>
+        <div class="row">
+          <button id="hf-commit" type="button" class="primary"></button>
+          <button id="hf-cancel" type="button">取消</button>
+        </div>
+      </div>
+      <p id="hf-recovery-status" role="status" class="bad"></p>
+    </section>
+    <div class="columns">
+      <details class="card" id="hf-editor" open>
+        <summary>追加决策或交接</summary>
+        <form id="hf-form">
+          <fieldset id="hf-fields">
+            <label>记录类型<select id="hf-kind">
+              <option value="handoff">交接说明</option>
+              <option value="decision">项目决策</option>
+            </select></label>
+            <label>摘要<textarea id="hf-note" rows="4" maxlength="1500" required translate="no"></textarea></label>
+            <label>依据（决策必填）<textarea id="hf-reason" rows="3" maxlength="1000" translate="no"></textarea></label>
+            <label>关联产物（可选）<textarea id="hf-files" rows="3" class="mono" translate="no" spellcheck="false" aria-describedby="hf-help"></textarea></label>
+            <small id="hf-help">每行填写一个工作目录内的相对文件路径，最多 10 个，每个路径不超过 500 字，每个文件不超过 16 MiB。</small>
+            <div><button type="submit" id="hf-save" class="primary">追加记录</button>
+              <div id="hf-save-status" role="status" class="bad"></div></div>
+            <small>追加记录不会改变项目执行状态。</small>
+          </fieldset>
+        </form>
+      </details>
+      <section class="card">
+        <div class="row"><h2>交接时间线</h2><span class="sub">最新在前</span></div>
+        <ol id="hf-entries"></ol>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="/static/i18n.js"></script>
+<script>
+const hf = id => document.getElementById("hf-" + id);
+const params = new URLSearchParams(location.search);
+hf("lang").hidden = params.has("embed");
+if (matchMedia("(max-width:850px)").matches) hf("editor").open = false;
+const kinds = {start:"项目启动", delivery:"节点交付", review:"审查", decision:"项目决策",
+  handoff:"交接说明", recovery:"项目恢复", interruption:"项目中断"};
+const states = {current:"有效", stale:"已过期", missing:"缺失", unverified:"未验证"};
+const statuses = {running:"运行中", done:"已完成", cancelled:"已取消", interrupted:"重启中断",
+  failed:"失败", need_human:"待你决定"};
+const drafts = new Map();
+let active = null, pending = null, busy = false;
+function element(tag, value, cls = "", raw = false) {
+  const el = document.createElement(tag);
+  if (raw) el.setAttribute("translate","no");
+  el.className = cls;
+  el.textContent = value ?? "";
+  return el;
+}
+function field(list, label, value, cls = "") {
+  list.append(element("dt", label), element("dd", value || "—", cls, true));
+}
+function stamp(ts) {
+  return ts ? new Date(ts * 1000).toLocaleString(I18N.loc, {hour12:false}) : "";
+}
+function stateTag(state) {
+  const key = Object.hasOwn(states, state) ? state : "unverified";
+  return element("span", states[key], "tag " + key);
+}
+function entryRow(e) {
+  const li = element("li"), row = element("div", "", "row");
+  row.append(element("strong", kinds[e.kind] || e.kind), stateTag(e.state),
+    element("span", "#" + e.seq + " · " + stamp(e.at), "sub", true));
+  li.append(row, element("div", [e.actor, e.role, e.call_id].filter(Boolean).join(" · "), "sub", true));
+  if (e.summary) li.append(element("div", e.summary, "prose", true));
+  if (e.reason) li.append(element("p","决策依据","sub"), element("div",e.reason,"prose",true));
+  if (e.receipt_state) {
+    const receipt = element("p","","row sub");
+    receipt.append(element("span","交付回执"),stateTag(e.receipt_state));
+    li.append(receipt);
+  }
+  if (e.root || e.head) {
+    const snapshot = element("details"), context = element("dl");
+    field(context,"仓库路径",e.root,"mono");
+    field(context,"提交版本",e.head,"mono");
+    if (e.workspace) field(context,"工作区",e.workspace,"mono");
+    snapshot.append(element("summary","记录时的仓库与提交"),context);
+    li.append(snapshot);
+  }
+  for (const file of e.artifacts || []) {
+    const box = element("details", "", "file"), label = element("summary");
+    label.append(stateTag(file.state),element("span", " " + file.path, "mono", true));
+    if (Number.isFinite(file.size)) label.append(element("span"," · " + file.size.toLocaleString(I18N.loc) + " B","sub"));
+    box.append(label,element("div","SHA-256 · " + (file.sha256 || "—"),"mono",true));
+    li.append(box);
+  }
+  return li;
+}
+function canRecover(action) {
+  const r = active?.recovery;
+  return Boolean(r?.revision && ((action === "resume" && r.can_resume === true) ||
+    (action === "redispatch" && r.can_redispatch === true)));
+}
+function dismiss() {
+  pending = null;
+  hf("confirm").hidden = true;
+}
+function renderRecovery(r) {
+  dismiss();
+  hf("recovery").hidden = !r;
+  hf("recovery-status").textContent = "";
+  if (!r) return;
+  const roles = hf("roles");
+  roles.replaceChildren();
+  field(roles,"保留节点",r.keep.join(", "));
+  field(roles,"重派节点",r.rerun.join(", "));
+  const budget = r.token_budget ? r.token_budget.toLocaleString(I18N.loc) : I18N.t("不限");
+  field(roles,"已用 / 预算",r.tokens_used.toLocaleString(I18N.loc) + " / " + budget + " token");
+  if (r.missing_tokens) field(roles,"用量缺失",r.missing_tokens.toLocaleString(I18N.loc),"bad");
+  hf("issues").replaceChildren(...r.issues.map(issue => element("li",issue)));
+  hf("resume").disabled = !canRecover("resume");
+  hf("redispatch").disabled = !canRecover("redispatch");
+  if (hf("resume").disabled && hf("redispatch").disabled)
+    hf("recovery-status").textContent = "当前无法恢复，请核实问题后刷新预览。";
+}
+function renderHandoff(data) {
+  active = data;
+  hf("title").textContent = data.title;
+  hf("state").textContent = statuses[data.status] || data.status;
+  const context = hf("context"), c = data.context;
+  context.replaceChildren();
+  field(context,"项目编号",data.project_id,"mono");
+  field(context,"工作目录",data.cwd,"mono");
+  field(context,"仓库路径",c.root,"mono");
+  field(context,"提交版本",c.head,"mono");
+  field(context,"工作区", [c.kind,c.workspace].filter(Boolean).join(" · "),"mono");
+  const latest = data.entries.find(e => e.kind === "handoff");
+  hf("summary-state").replaceChildren(...(latest ? [stateTag(latest.state)] : []));
+  hf("summary-text").textContent = data.summary;
+  hf("summary").hidden = !data.summary;
+  hf("entries").replaceChildren(...data.entries.map(entryRow));
+  if (!data.entries.length) hf("entries").append(element("li","还没有交接记录","sub"));
+  renderRecovery(data.recovery);
+  const draft = drafts.get(data.project_id);
+  for (const id of ["kind","note","reason","files"]) hf(id).value = draft?.[id] ?? (id === "kind" ? "handoff" : "");
+  hf("reason").required = hf("kind").value === "decision";
+  hf("save-status").textContent = "";
+  hf("content").hidden = false;
+}
+function lock(on) {
+  busy = on;
+  for (const id of ["project","refresh","fields","commit"]) hf(id).disabled = on;
+  if (!on && !hf("project").children.length) hf("project").disabled = true;
+}
+function notice(text, cls = "") {
+  hf("status").className = cls;
+  hf("status").textContent = text;
+}
+async function request(path, body) {
+  const opts = {cache:"no-store"};
+  if (body) Object.assign(opts, {method:"POST", headers:{"Content-Type":"application/json","X-AgentHub":"1"},
+    body:JSON.stringify(body)});
+  const response = await fetch(path, opts);
+  if (response.status === 404) throw new Error("需要重启 AgentHub");
+  const data = await response.json();
+  if (!response.ok || data.error) throw new Error(data.error || "请求失败");
+  return data;
+}
+function urlFor(id, endpoint) {
+  return "/api/collab/" + encodeURIComponent(id) + "/" + endpoint;
+}
+async function load(id, success = "") {
+  if (busy) return;
+  lock(true);
+  dismiss();
+  active = null;
+  hf("content").hidden = true;
+  notice("正在核实交接记录…", "sub");
+  try {
+    const {projects} = await request("/api/handoffs");
+    const select = hf("project");
+    const options = projects.map(p => {
+      const option = element("option", [p.title, I18N.t(statuses[p.status] || p.status), p.project_id].join(" · "), "", true);
+      option.value = p.project_id;
+      return option;
+    });
+    select.replaceChildren(...options);
+    if (!projects.length) return notice("还没有合作项目", "sub");
+    select.value = id || projects[0].project_id;
+    if (!select.value) return notice("找不到指定项目，请重新选择。", "bad");
+    const data = await request(urlFor(select.value,"handoff"));
+    if (data.project_id !== select.value) throw new Error("项目编号不匹配，请刷新。");
+    renderHandoff(data);
+    notice(success, "ok");
+  } catch (e) {
+    notice(success ? I18N.t(success) + " · " + I18N.t("刷新失败") : e.message, "bad");
+  } finally { lock(false); }
+}
+function draft() {
+  return Object.fromEntries(["kind","note","reason","files"].map(k => [k,hf(k).value]));
+}
+hf("form").oninput = () => {
+  if (active) drafts.set(active.project_id,draft());
+  hf("reason").required = hf("kind").value === "decision";
+  hf("save-status").textContent = "";
+  dismiss();
+};
+hf("form").onsubmit = async e => {
+  e.preventDefault();
+  if (busy || !active) return;
+  const {kind,note,files} = draft(), summary = note.trim(), reason = hf("reason").value.trim();
+  const artifacts = files.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const warn = (id,message) => { hf("save-status").textContent = message; hf(id).focus(); };
+  if (!summary) return warn("note","请填写摘要");
+  if (kind === "decision" && !reason) return warn("reason","请填写决策依据");
+  if (artifacts.length > 10 || artifacts.some(s => s.length > 500 || /^(?:[a-z]:|[\\/])/i.test(s) || s.split(/[\\/]/).includes("..")))
+    return warn("files","请检查文件数量和相对路径");
+  const id = active.project_id;
+  dismiss();
+  lock(true);
+  try {
+    await request(urlFor(id,"handoff"), {kind,summary,reason,artifacts});
+    drafts.delete(id);
+  } catch (err) {
+    hf("save-status").textContent = err.message;
+    return;
+  } finally { lock(false); }
+  await load(id,"已追加交接记录");
+};
+function choose(action) {
+  if (busy || !canRecover(action)) return;
+  pending = {action,revision:active.recovery.revision};
+  hf("prompt").textContent = action === "resume" ? "确认保留已核实的交付并派发未完成项？" :
+    "确认重新派发未完成项、过期项及受影响的下游？";
+  hf("commit").textContent = action === "resume" ? "确认恢复" : "确认重新派发";
+  hf("confirm").hidden = false;
+  hf("cancel").focus();
+}
+hf("resume").onclick = () => choose("resume");
+hf("redispatch").onclick = () => choose("redispatch");
+hf("cancel").onclick = dismiss;
+hf("commit").onclick = async () => {
+  if (busy || !pending || !canRecover(pending.action) || pending.revision !== active.recovery.revision) return;
+  const id = active.project_id, body = pending;
+  dismiss();
+  lock(true);
+  try {
+    await request(urlFor(id,"recover"),body);
+  } catch (e) {
+    active.recovery = null;
+    hf("resume").disabled = hf("redispatch").disabled = true;
+    hf("recovery-status").textContent = I18N.t(e.message) + " · " + I18N.t("请刷新预览后再选择恢复方式。");
+    return;
+  } finally { lock(false); }
+  await load(id,"已提交恢复请求");
+};
+hf("project").onchange = () => load(hf("project").value);
+hf("refresh").onclick = () => load(hf("project").value);
+load(params.get("project"));
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 """SQLite 存储。
 
-只长期保存三类东西：agent 的职责/状态、调用记录（职责、完成了什么）、沟通的时间元数据。
+持久保存 agent 状态、调用与验收、工单和沟通元数据。
 消息正文只在信箱里暂存，收件人读走后立即删除；子 agent 的完整输出取走一次后也会清空。
 """
 from __future__ import annotations
@@ -11,6 +11,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+
+from . import quality
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (
@@ -49,6 +51,21 @@ CREATE TABLE IF NOT EXISTS write_grants (
     created_by TEXT NOT NULL DEFAULT 'console',
     revoked_at REAL
 );
+CREATE TABLE IF NOT EXISTS call_acceptances (
+    seq INTEGER PRIMARY KEY,
+    call_id TEXT NOT NULL REFERENCES calls(id),
+    decision TEXT NOT NULL CHECK(decision IN ('accepted','changes','rejected')),
+    note TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_acceptance_call ON call_acceptances(call_id, seq);
+CREATE TABLE IF NOT EXISTS call_reworks (
+    call_id TEXT PRIMARY KEY REFERENCES calls(id),
+    prior_call_id TEXT NOT NULL REFERENCES calls(id),
+    depth INTEGER NOT NULL CHECK(depth>0)
+);
+CREATE INDEX IF NOT EXISTS idx_rework_prior ON call_reworks(prior_call_id);
 CREATE TABLE IF NOT EXISTS comms (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at REAL NOT NULL,
@@ -155,7 +172,8 @@ CALL_MIGRATIONS = {
     "model_source": "TEXT",   # reported | requested | default
     "encoding_issues": "TEXT",  # 编码可疑的文件（JSON 列表）
     "timeout_s": "REAL",      # 原调用的超时，续跑沿用
-    "tokens_source": "TEXT",  # parsed（命令行输出解析）| self_reported（子 agent 在 hub_done 里自报）
+    "tokens_source": "TEXT",  # parsed | self_reported | prior_session | not_started
+    "tokens_partial": "INTEGER NOT NULL DEFAULT 0",  # 轮次或小队用量缺失，tokens 仅为已知部分
 }
 
 # 第 3、4 期给 tickets 加的列（老数据库自动补上）
@@ -195,12 +213,19 @@ class Store:
             for col, ddl in CALL_MIGRATIONS.items():
                 if col not in cols:
                     self._db.execute(f"ALTER TABLE calls ADD COLUMN {col} {ddl}")
+            if "tokens_partial" not in cols:
+                self._db.execute("""UPDATE calls SET tokens=0, tokens_source='not_started'
+                    WHERE status='failed' AND write_decision IN ('deny','timeout')
+                    AND write_flag IS NULL AND tokens IS NULL""")
+                self._db.commit()
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(agents)")}
             for col in ("outcome", "model", "effort", "thread_id", "team_name"):
                 if col not in cols:
                     self._db.execute(f"ALTER TABLE agents ADD COLUMN {col} TEXT")
             if "tokens" not in cols:
                 self._db.execute("ALTER TABLE agents ADD COLUMN tokens INTEGER")
+            self._db.execute("""CREATE INDEX IF NOT EXISTS idx_team_missing ON agents(parent_id)
+                                WHERE thread_id IS NOT NULL AND tokens IS NULL""")
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(tickets)")}
             for col, ddl in TICKET_MIGRATIONS.items():
                 if col not in cols:
@@ -312,21 +337,28 @@ class Store:
         since = time.time() - days * 86400
         marks = ",".join("?" * len(self.TERMINAL_CALLS))
         rows = self._all(
-            f"""SELECT platform, model, status, tokens, tokens_source, started_at, ended_at FROM calls
+            f"""SELECT platform, model, status, tokens, tokens_source, started_at, ended_at,
+                       {quality.PARTIAL} AS incomplete FROM calls
                 WHERE status IN ({marks}) AND started_at >= ?""", (*self.TERMINAL_CALLS, since))
 
         def agg(keyf):
             groups: dict[Any, dict[str, Any]] = {}
             for r in rows:
                 g = groups.setdefault(keyf(r), {"calls": 0, "ok": 0, "failed": 0, "tokens_total": 0,
-                                                "_tok_n": 0, "calls_without_tokens": 0,
+                                                "_tok_n": 0, "calls_without_tokens": 0, "partial_calls": 0,
+                                                "_partial_tokens": 0,
                                                 "self_reported_calls": 0, "total_sec": 0.0, "_dur_n": 0})
                 g["calls"] += 1
                 g["ok" if r["status"] == "done" else "failed"] += 1
                 if r["tokens"] is None:
                     g["calls_without_tokens"] += 1
                 else:
-                    g["tokens_total"] += r["tokens"]; g["_tok_n"] += 1
+                    g["tokens_total"] += r["tokens"]
+                    if r["incomplete"]:
+                        g["partial_calls"] += 1
+                        g["_partial_tokens"] += r["tokens"]
+                    else:
+                        g["_tok_n"] += 1
                     if r["tokens_source"] == "self_reported":
                         g["self_reported_calls"] += 1
                 if r["ended_at"]:
@@ -334,7 +366,8 @@ class Store:
             out = []
             for k, g in sorted(groups.items(), key=lambda kv: -kv[1]["calls"]):
                 tn, dn = g.pop("_tok_n"), g.pop("_dur_n")
-                g["tokens_avg"] = round(g["tokens_total"] / tn) if tn else None
+                complete = g["tokens_total"] - g.pop("_partial_tokens")
+                g["tokens_avg"] = round(complete / tn) if tn else None
                 g["avg_sec"] = round(g["total_sec"] / dn, 1) if dn else None
                 g["total_sec"] = round(g["total_sec"], 1)
                 out.append((k, g))
@@ -342,7 +375,8 @@ class Store:
 
         return {"days": days,
                 "note": "只统计终态调用；failed 含 failed/timeout/interrupted/cancelled；"
-                        "tokens 平均值只算有数据的调用，self_reported_calls 是子 agent 自报的次数（不是解析所得）",
+                        "tokens 总计包含已知部分，平均值只算数据完整的调用。partial_calls 是用量不全的次数，"
+                        "self_reported_calls 是子 agent 自报的次数",
                 "by_platform": [{"platform": k, **g} for k, g in agg(lambda r: r["platform"])],
                 "by_model": [{"platform": k[0], "model": k[1], **g}
                              for k, g in agg(lambda r: (r["platform"], r["model"] or "(未知)"))]}
@@ -420,7 +454,8 @@ class Store:
     CALL_FIELDS = {"status", "question", "asked_at", "session_id", "cwd", "write_flag", "timeout_s", "write_decision",
                    "write_paths", "scope_violations", "scope_check", "scope_report",
                    "model", "model_req", "effort", "effort_source", "model_source", "encoding_issues",
-                   "output", "tokens", "tokens_source", "team", "session_tokens", "session_tokens_base", "resumed_from"}
+                   "output", "tokens", "tokens_source", "tokens_partial", "team", "session_tokens",
+                   "session_tokens_base", "resumed_from"}
 
     def update_call(self, call_id: str, **f: Any) -> None:
         bad = set(f) - self.CALL_FIELDS
@@ -455,7 +490,58 @@ class Store:
                             ORDER BY started_at DESC LIMIT 1""", (callee_id,))
 
     def call(self, call_id: str) -> dict[str, Any] | None:
-        return self._one("SELECT * FROM calls WHERE id=?", (call_id,))
+        return self._one(f"SELECT calls.*, {quality.FIELDS} FROM calls {quality.JOINS} WHERE id=?", (call_id,))
+
+    def record_acceptance(self, call_id: str, decision: str, note: str = "", by: str = "console") -> dict:
+        """只对已完成的交付验收，修正决定时追加记录，重复提交保持幂等。"""
+        if not all(isinstance(s, str) for s in (call_id, decision, note, by)):
+            return {"error": "验收参数必须为字符串"}
+        note, by = note.strip(), by.strip()
+        if decision not in ("accepted", "changes", "rejected"):
+            return {"error": "验收决定须为 accepted、changes 或 rejected"}
+        if decision != "accepted" and not note:
+            return {"error": "退回或拒绝必须说明原因"}
+        if not by or len(by) > 200 or len(note) > 1000:
+            return {"error": "验收人不能为空且最多 200 字，说明最多 1000 字"}
+        with self._lock, self._db:
+            # 在同一条写语句内检查状态及最新决定，多个连接同时提交不会重复记账。
+            self._db.execute("""INSERT INTO call_acceptances(call_id, decision, note, actor, at)
+                SELECT id, ?, ?, ?, ? FROM calls WHERE id=? AND status='done'
+                AND NOT EXISTS (SELECT 1 FROM call_acceptances
+                    WHERE seq=(SELECT MAX(seq) FROM call_acceptances WHERE call_id=calls.id)
+                    AND decision=? AND note=? AND actor=?)""",
+                (decision, note, by, time.time(), call_id, decision, note, by))
+            row = self._db.execute("""SELECT call_id, decision, note, actor AS 'by', at
+                FROM call_acceptances JOIN calls ON calls.id=call_id
+                WHERE call_id=? AND calls.status='done' ORDER BY seq DESC LIMIT 1""", (call_id,)).fetchone()
+            return {"ok": True, **dict(row)} if row else {"error": "未知调用或调用未正常完成"}
+
+    def acceptance_history(self, call_id: str) -> dict:
+        if not isinstance(call_id, str) or not self._one("SELECT 1 FROM calls WHERE id=?", (call_id,)):
+            return {"error": "未知调用"}
+        rows = self._all("""SELECT decision, note, actor AS 'by', at FROM call_acceptances
+                            WHERE call_id=? ORDER BY seq""", (call_id,))
+        return {"call_id": call_id, "history": rows}
+
+    def link_rework(self, call_id: str, prior_call_id: str) -> dict:
+        """返工关系由上级明确记录。续跑可以用于新工作，不能从 resumed_from 自动推断。"""
+        if not isinstance(call_id, str) or not isinstance(prior_call_id, str):
+            return {"error": "调用编号必须为字符串"}
+        with self._lock, self._db:
+            # 仅从旧调用指向新调用。禁止事后改挂已有子链，保证深度和首次通过率稳定。
+            self._db.execute("""INSERT INTO call_reworks(call_id, prior_call_id, depth)
+                SELECT child.id, parent.id, COALESCE(r.depth,0)+1 FROM calls child
+                JOIN calls parent ON parent.caller_id=child.caller_id AND parent.rowid<child.rowid
+                LEFT JOIN call_reworks r ON r.call_id=parent.id
+                WHERE child.id=? AND parent.id=? AND parent.status='done'
+                AND NOT EXISTS (SELECT 1 FROM call_reworks WHERE prior_call_id=child.id)
+                ON CONFLICT(call_id) DO NOTHING""", (call_id, prior_call_id))
+            row = self._db.execute("""SELECT call_id, prior_call_id, depth AS reworks FROM call_reworks
+                                      WHERE call_id=? AND prior_call_id=?""", (call_id, prior_call_id)).fetchone()
+            return {"ok": True, **dict(row)} if row else {"error": "返工需同一发起者、较早的已完成调用且不能改挂"}
+
+    def quality(self, days: float = 30) -> dict:
+        return quality.report(self, days)
 
     def take_output(self, call_id: str) -> str | None:
         c = self.call(call_id)
@@ -472,7 +558,7 @@ class Store:
     def calls(self, limit: int = 200) -> list[dict[str, Any]]:
         return self._all(
             """SELECT id, caller_id, callee_id, platform, responsibility, status, summary,
-                      tokens, model, model_source, effort, effort_source, started_at, ended_at
+                      tokens, tokens_partial, model, model_source, effort, effort_source, started_at, ended_at
                FROM calls ORDER BY started_at DESC LIMIT ?""",
             (limit,))
 
@@ -509,9 +595,10 @@ class Store:
             where.append("caller_id=?"); args.append(caller_id)
         if statuses:
             where.append(f"status IN ({','.join('?' * len(statuses))})"); args.extend(statuses)
-        sql = ("SELECT id, caller_id, callee_id, platform, responsibility, status, question, tokens, team, "
+        sql = ("SELECT id, caller_id, callee_id, platform, responsibility, status, question, tokens, "
+               "tokens_partial, tokens_source, team, "
                "write_decision, scope_violations, scope_check, scope_report, model, effort, effort_source, model_source, "
-               "encoding_issues, started_at, ended_at FROM calls"
+               f"encoding_issues, started_at, ended_at, {quality.FIELDS} FROM calls {quality.JOINS}"
                + (" WHERE " + " AND ".join(where) if where else "")
                + " ORDER BY started_at DESC LIMIT ?")
         return self._all(sql, tuple(args) + (limit,))

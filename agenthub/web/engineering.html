@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工程计算</title>
+<style>
+  :root { color-scheme:light; --bg:#f3f7fd; --panel:#fff; --ink:#0e2340; --muted:#516782;
+    --line:#dbe5f1; --link:#1760b8; --ok:#19714b; --warn:#91520c; --bad:#b43229; }
+  @media (prefers-color-scheme:dark) {
+    :root { color-scheme:dark; --bg:#0b1220; --panel:#121b2c; --ink:#e6eefa; --muted:#a3b4cc;
+      --line:#293952; --link:#8fbffc; --ok:#64d6a5; --warn:#f6bf7c; --bad:#ff9a94; }
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; color:var(--ink); background:var(--bg); font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+  main { max-width:1420px; margin:auto; padding:16px 26px; overflow-wrap:anywhere; }
+  button, select, input { font:inherit; border:1px solid var(--line); padding:6px 10px; border-radius:7px;
+    min-width:0; color:var(--ink); background:var(--panel); }
+  input, select { width:100%; }
+  button, summary { cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--link); }
+  button:disabled { opacity:.53; cursor:default; }
+  button.primary { color:var(--panel); background:var(--ink); border-color:var(--ink); }
+  h1, h2, p, dl, dd, fieldset, pre { margin:0; }
+  h1 { font-size:18px; } h2, summary { font-size:15px; font-weight:600; }
+  .row, header { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; }
+  header h1, .row h2 { margin-right:auto; }
+  .columns { display:grid; grid-template-columns:minmax(314px,31%) minmax(0,1fr); gap:16px; }
+  .card { margin-top:14px; padding:16px; border-radius:12px; background:var(--panel); border:1px solid var(--line); }
+  .sub, small, dt { color:var(--muted); font-size:12px; }
+  .ok, .done { color:var(--ok); } .running { color:var(--link); }
+  .warn, .queued, .cancelling { color:var(--warn); }
+  .bad, .failed, .timeout, .interrupted { color:var(--bad); }
+  .tag { font-size:12px; padding:1px 8px; border-radius:20px; border:1px solid currentColor; }
+  fieldset { display:grid; min-width:0; gap:10px; padding:12px 0 0; border:0; }
+  label { display:grid; gap:4px; font-size:13px; min-width:0; }
+  .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; align-items:end; }
+  .resources { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; align-items:end; }
+  dl { display:grid; grid-template-columns:minmax(5em,max-content) minmax(0,1fr); gap:5px 14px; }
+  .mono, pre { font-family:Consolas,monospace; font-size:12px; }
+  .inset { padding:9px 12px; border-radius:8px; background:var(--bg); }
+  .inset b { font-size:16px; font-variant-numeric:tabular-nums; }
+  #eng-engines > div { margin-top:10px; }
+  #eng-jobs { max-height:320px; overflow:auto; margin-top:10px; }
+  .job { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr);
+    gap:4px 12px; align-items:center; width:100%; border-color:transparent; text-align:left; }
+  .job + .job { border-top-color:var(--line); }
+  .job[aria-pressed=true] { border-color:var(--link); background:var(--bg); }
+  .job span, .job b { display:block; } .job .tag { justify-self:end; }
+  .job .mono { color:var(--muted); }
+  #eng-info, #eng-log, #eng-result, [role=status]:not(:empty), #eng-error:not(:empty) { margin-top:10px; }
+  #eng-log { max-height:280px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+  #eng-detail h3 { margin:12px 0 0; font-size:13px; }
+  #eng-sweep { margin:0; border-top:1px solid var(--line); }
+  #eng-study { max-width:100%; margin-top:10px; }
+  #eng-study-info { margin:10px 0; }
+  #eng-table { max-height:340px; overflow:auto; }
+  table { width:100%; border-collapse:collapse; text-align:left; font-size:13px; font-variant-numeric:tabular-nums; }
+  th, td { padding:7px 4px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th:last-child, td:last-child { position:sticky; right:0; background:var(--bg); }
+  th:last-child { z-index:1; }
+  th { position:sticky; top:0; background:var(--bg); font-size:12px; }
+  tr[data-latest=false] { color:var(--muted); }
+  td button { padding:4px 8px; }
+  @media(max-width:850px) {
+    .columns { display:block; } main, .card { padding:12px; }
+    .job { grid-template-columns:minmax(0,1fr) auto; }
+    .job > :nth-child(2) { grid-row:2; grid-column:1 / -1; }
+    .job > :nth-child(2) span { display:inline; margin-right:12px; }
+    dl { grid-template-columns:minmax(0,1fr); gap:1px; } dt:not(:first-child) { margin-top:4px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><a href="/engineering">工程计算</a> · <span>拉杆示例</span></h1>
+    <div class="row sub">
+      <span>最大并行任务数</span><b id="eng-parallel">—</b>
+      <span>线程总上限</span><b id="eng-cap">—</b>
+    </div>
+    <button id="eng-refresh" type="button">刷新</button>
+    <button id="eng-lang" data-lang-btn translate="no">English</button>
+  </header>
+  <div id="eng-status" class="bad" role="status"></div>
+  <div class="columns">
+    <div>
+      <section class="card">
+        <h2>轴向杆计算</h2>
+        <form id="eng-form">
+          <fieldset id="eng-fields">
+            <label>项目名称<input id="eng-project" name="project" list="eng-projects" required maxlength="80" autocomplete="off" translate="no"></label>
+            <datalist id="eng-projects"></datalist>
+            <label>执行器<select id="eng-engine" name="engine" required></select></label>
+            <label>计算方式<select id="eng-mode">
+              <option value="single">单次计算</option><option value="study">参数扫描</option>
+            </select></label>
+            <div class="pair">
+              <label>长度 L（mm）<input id="eng-length" name="length" type="number" step="any" min="1e-12" max="1e15" value="1000" required></label>
+              <label>截面积 A（mm²）<input id="eng-area" name="area" type="number" step="any" min="1e-12" max="1e15" value="100" required></label>
+              <label>弹性模量 E（MPa）<input id="eng-young" name="young" type="number" step="any" min="1e-12" max="1e15" value="200000" required></label>
+              <label>拉力 F（N）<input id="eng-force" name="force" type="number" step="any" min="1e-12" max="1e15" value="1000" required></label>
+            </div>
+            <div class="inset" id="eng-single">
+              <div class="row"><span>理论位移</span><b id="eng-estimate">—</b></div>
+              <small translate="no">u = FL / (EA)</small>
+            </div>
+            <fieldset id="eng-sweep" hidden disabled>
+              <small>用逗号分隔同一参数的取值。留空沿用上方数值，多个参数按所有组合运行，最多 32 组。</small>
+              <div class="pair">
+                <label>长度 L（mm）<input id="eng-axis-length" type="text" spellcheck="false" translate="no"></label>
+                <label>截面积 A（mm²）<input id="eng-axis-area" type="text" spellcheck="false" translate="no"></label>
+                <label>弹性模量 E（MPa）<input id="eng-axis-young" type="text" spellcheck="false" translate="no"></label>
+                <label>拉力 F（N）<input id="eng-axis-force" type="text" placeholder="500, 1000, 1500" spellcheck="false" translate="no"></label>
+                <label>相对误差容限<input id="eng-rtol" type="number" step="any" min="0" max="1" value="1e-8" required></label>
+                <label>自动重试次数<input id="eng-retries" type="number" min="0" max="2" value="1" required></label>
+              </div>
+              <div class="row inset" aria-live="polite"><span>参数组合数</span><b id="eng-count">—</b></div>
+              <small>每组最多执行三次，含自动和手动重试。</small>
+            </fieldset>
+            <div class="resources">
+              <label>线程数<input id="eng-threads" name="threads" type="number" min="1" max="4" value="1" required></label>
+              <label>超时（秒）<input id="eng-timeout" name="timeout_sec" type="number" min="1" max="3600" value="120" required></label>
+              <label>优先级<input id="eng-priority" name="priority" type="number" min="1" max="9" value="5" required></label>
+            </div>
+            <small>优先级从 1 到 9，9 最高。</small>
+            <button type="submit" class="primary" id="eng-submit" disabled>提交计算</button>
+          </fieldset>
+          <div id="eng-message" role="status"></div>
+        </form>
+      </section>
+      <details class="card" open>
+        <summary>执行环境</summary>
+        <div id="eng-engines"></div>
+      </details>
+    </div>
+    <div>
+      <section id="eng-studies" class="card" hidden>
+        <div class="row"><h2>扫描结果</h2><span class="sub">最近 30 次扫描</span></div>
+        <select id="eng-study" aria-label="选择参数扫描"></select>
+        <div id="eng-study-info" class="row"></div>
+        <p class="sub">每组按最后一次结果统计。查看任务可核对日志，符合条件时可重试。</p>
+        <div id="eng-table" tabindex="0">
+          <table>
+            <thead><tr>
+              <th>组合</th><th>执行次数</th><th>状态</th><th>误差检验</th><th>扫描取值</th><th>位移（mm）</th>
+              <th>参考值（mm）</th><th>绝对误差（mm）</th><th>相对误差</th><th>任务</th>
+            </tr></thead>
+            <tbody id="eng-cases"></tbody>
+          </table>
+        </div>
+      </section>
+      <div id="eng-study-status" class="bad" role="status"></div>
+      <section class="card">
+        <div class="row"><h2>计算任务</h2><span class="sub">选择任务查看结果与日志</span></div>
+        <div id="eng-jobs"></div>
+      </section>
+      <section id="eng-detail" class="card" hidden>
+        <div class="row">
+          <h2 id="eng-title" translate="no"></h2>
+          <span id="eng-state"></span>
+          <button type="button" class="bad" id="eng-cancel" hidden>取消任务</button>
+          <button type="button" id="eng-retry" hidden>重试</button>
+        </div>
+        <div class="row inset" id="eng-result"><span>计算位移</span><b id="eng-value" translate="no">—</b></div>
+        <div id="eng-detail-status" class="bad" role="status"></div>
+        <p id="eng-error" class="bad" translate="no"></p>
+        <dl id="eng-info"></dl>
+        <h3>运行日志</h3>
+        <pre class="inset" id="eng-log" translate="no"></pre>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="/static/i18n.js"></script>
+<script>
+const eng = id => document.getElementById("eng-" + id);
+eng("lang").hidden = new URLSearchParams(location.search).has("embed");
+const statuses = {queued:"排队中",running:"运行中",cancelling:"正在取消",done:"已完成",
+  failed:"失败",cancelled:"已取消",timeout:"超时",interrupted:"重启中断"};
+const numbers = ["length","area","young","force"];
+let engines = {}, jobs = [], selected = "", selectedJob, posting = false, loading = false;
+let listSeq = 0, detailSeq = 0, armed = "", armTimer;
+let studySeq = 0;
+const text = (tag, value, cls = "", raw = false) => {
+  const el = document.createElement(tag);
+  if (raw) el.setAttribute("translate","no");
+  el.className = cls;
+  el.textContent = value ?? "";
+  return el;
+};
+const stamp = ts => ts ? new Date(ts * 1000).toLocaleString(I18N.loc,{hour12:false}) : "—";
+const formatted = value => Number.isFinite(value) ? String(Number(value.toPrecision(10))) : "—";
+const displacement = value => Number.isFinite(value) ? formatted(value) + " mm" : "—";
+const label = key => engines[key]?.label || key;
+const badge = status => text("span",statuses[status] || status,"tag " + (Object.hasOwn(statuses,status) ? status : ""));
+const params = () => Object.fromEntries(numbers.map(k => [k,eng(k).valueAsNumber]));
+const canCancel = job => job?.status === "queued" || job?.status === "running";
+const canRetry = job => job?.can_retry === true && job.attempt < 3 &&
+  (["failed","timeout","interrupted"].includes(job.status) || (job.status === "done" && job.accepted === false));
+const verdict = value => value === true ? "通过" : value === false ? "未通过" : "未验证";
+const sweeping = () => eng("mode").value === "study";
+function sweepAxes() {
+  const axes = {};
+  let total = 1;
+  for (const key of numbers) {
+    const raw = eng("axis-" + key).value.trim();
+    if (!raw) continue;
+    const tokens = raw.split(/[,，]/).map(s => s.trim());
+    total *= tokens.length;
+    if (total > 32) throw new Error("参数组合不能超过 32 组");
+    const values = tokens.map(Number);
+    if (tokens.some(s => !/^\+?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)) ||
+        values.some(x => !(x >= 1e-12 && x <= 1e15))) throw new Error("扫描值须在 1e-12 到 1e15 之间");
+    axes[key] = values;
+  }
+  if (!Object.keys(axes).length) throw new Error("请填写至少一个扫描参数");
+  return {axes,total};
+}
+function estimate() {
+  if (sweeping()) {
+    try { eng("count").textContent = sweepAxes().total; }
+    catch { eng("count").textContent = "—"; }
+    return;
+  }
+  const {length,area,young,force} = params();
+  eng("estimate").textContent = length > 0 && area > 0 && young > 0 && force > 0 ? displacement(force * length / (area * young)) : "—";
+}
+async function request(path = "", body, base = "/api/engineering") {
+  const opts = {cache:"no-store"};
+  if (body) Object.assign(opts,{method:"POST",headers:{"Content-Type":"application/json","X-AgentHub":"1"},body:JSON.stringify(body)});
+  const response = await fetch(base + path,opts);
+  if (response.status === 404 && !path) throw new Error("需要重启 AgentHub");
+  const data = await response.json();
+  // 已结束的任务也可能有 error 字段，仍需展示运行环境和日志。
+  if (!response.ok || (data.error && !data.id)) throw new Error(data.error || "请求失败");
+  return data;
+}
+const studyRequest = (path = "",body) => request(path,body,"/api/studies");
+function renderStudy(study) {
+  const cases = eng("cases"), key = JSON.stringify(study);
+  if (key === cases.renderKey) return;
+  const info = eng("study-info");
+  info.replaceChildren(badge(study.status),text("span","通过组合数"),text("b",study.accepted + " / " + study.total),
+    text("span","相对误差容限"),text("b",study.rtol),text("span","自动重试次数"),text("b",study.retries));
+  const labels = {length:"L",area:"A",young:"E",force:"F"};
+  const rows = [...study.jobs].sort((a,b) => a.case_no - b.case_no || a.attempt - b.attempt);
+  cases.replaceChildren(...rows.map((job,index) => {
+    const tr = text("tr"), state = text("td"), actions = text("td"), show = text("button","查看任务");
+    const values = Object.keys(study.axes).map(k => labels[k] + " " + job.params[k]).join(" · ");
+    tr.dataset.latest = String(job.case_no !== rows[index+1]?.case_no);
+    state.append(badge(job.status));
+    tr.append(text("td",job.case_no),text("td",job.attempt),state,
+      text("td",verdict(job.accepted),job.accepted === true ? "ok" : job.accepted === false ? "bad" : "sub"),
+      text("td",values,"",true),...["value","reference","abs_error","rel_error"].map(k => {
+        const x = job[k];
+        const cell = text("td", Number.isFinite(x) ? String(Number(x.toPrecision(4))) : "—");
+        cell.title = formatted(x);
+        return cell;
+      }));
+    show.type = "button";
+    show.onclick = async () => {
+      await showJob(job.id);
+      if (selectedJob?.id === job.id) eng("detail").scrollIntoView({block:"nearest"});
+    };
+    actions.append(show);
+    tr.append(actions);
+    return tr;
+  }));
+  cases.renderKey = key;
+}
+async function showStudy(id) {
+  const seq = ++studySeq;
+  const cases = eng("cases");
+  if (id !== cases.dataset.id) {
+    cases.dataset.id = id;
+    cases.replaceChildren();
+    cases.renderKey = "";
+    eng("study-info").replaceChildren();
+  }
+  try {
+    const study = await studyRequest("/" + encodeURIComponent(id));
+    if (seq !== studySeq) return;
+    if (study.id !== id) throw new Error("扫描编号不匹配，请刷新。");
+    renderStudy(study);
+    eng("study-status").textContent = "";
+  } catch (e) { if (seq === studySeq) eng("study-status").textContent = e.message; }
+}
+async function refreshStudies(preferred = "") {
+  const seq = ++studySeq;
+  try {
+    const {studies} = await studyRequest();
+    if (seq !== studySeq) return;
+    eng("study-status").textContent = "";
+    eng("studies").hidden = !studies.length;
+    if (!studies.length) return;
+    const select = eng("study"), key = JSON.stringify(studies);
+    const id = preferred || select.value;
+    if (select.renderKey !== key) {
+      select.replaceChildren(...studies.map(s => {
+        const o = text("option",[s.project,label(s.engine),stamp(s.created_at),s.id].join(" · "),"",true);
+        o.value = s.id;
+        return o;
+      }));
+      select.renderKey = key;
+    }
+    select.value = studies.some(s => s.id === id) ? id : studies[0].id;
+    await showStudy(select.value);
+  } catch (e) { if (seq === studySeq) eng("study-status").textContent = e.message; }
+}
+function updateEngines(next) {
+  if (JSON.stringify(next) === JSON.stringify(engines) && eng("engines").children.length) return;
+  engines = next;
+  const select = eng("engine"), previous = select.value, options = [], descriptions = [];
+  for (const [key,e] of Object.entries(engines)) {
+    const option = text("option",e.label || key,"",true);
+    option.value = key;
+    option.disabled = !e.available;
+    options.push(option);
+    const description = text("div"), row = text("div","","row");
+    row.append(text("b",e.label || key,"",true),text("span",e.available ? "可用" : "不可用",e.available ? "ok" : "warn"));
+    description.append(row);
+    if (e.executable) description.append(text("div",e.executable,"mono sub",true));
+    if (e.reason) description.append(text("div",e.reason,"sub"));
+    descriptions.push(description);
+  }
+  select.replaceChildren(...options);
+  select.value = Object.hasOwn(engines,previous) ? previous : options.find(o => !o.disabled)?.value || "";
+  eng("engines").replaceChildren(...descriptions);
+  eng("submit").disabled = !engines[select.value]?.available;
+}
+function renderJobs() {
+  const list = eng("jobs"), key = JSON.stringify([selected,jobs]);
+  if (key === list.renderKey) return;
+  list.renderKey = key;
+  const top = list.scrollTop, focus = document.activeElement;
+  const buttons = jobs.map(job => {
+    const b = text("button","","job"), name = text("div"), info = text("div");
+    b.type = "button";
+    b.setAttribute("aria-pressed",String(job.id === selected));
+    b.dataset.id = job.id;
+    name.append(text("b",job.project,"",true),text("span",job.id,"mono",true));
+    info.append(text("span",label(job.engine),"",true),text("span",stamp(job.created_at),"sub",true));
+    b.append(name,info,badge(job.status));
+    b.onclick = () => showJob(job.id);
+    return b;
+  });
+  list.replaceChildren(...buttons);
+  if (!buttons.length) list.append(text("p","还没有计算任务","sub"));
+  list.scrollTop = top;
+  buttons.find(b => b.dataset.id === focus?.dataset?.id)?.focus({preventScroll:true});
+}
+function resetCancel() {
+  clearTimeout(armTimer);
+  armed = "";
+  eng("cancel").textContent = "取消任务";
+}
+function renderJob(job) {
+  selectedJob = job;
+  eng("detail").hidden = false;
+  eng("title").textContent = job.project + " · " + label(job.engine);
+  eng("state").replaceChildren(badge(job.status));
+  if (!canCancel(job)) resetCancel();
+  eng("cancel").hidden = !canCancel(job);
+  eng("retry").hidden = !canRetry(job);
+  eng("detail-status").textContent = "";
+  eng("value").textContent = displacement(job.value);
+  eng("error").textContent = [job.error,job.retry_error].filter(Boolean).map(s => I18N.t(s)).join(" · ");
+  const info = eng("info"), p = job.params;
+  info.replaceChildren();
+  const field = (name,value,cls = "") => info.append(text("dt",name),text("dd",value === "" ? "—" : value ?? "—",cls,true));
+  field("任务编号",job.id,"mono");
+  if (job.previous_id) field("上次任务",job.previous_id,"mono");
+  if (job.study_id) {
+    field("扫描编号",job.study_id,"mono");
+    field("组合",job.case_no);
+  }
+  if (job.reference != null || job.study_id) {
+    field("误差检验",I18N.t(verdict(job.accepted)));
+    field("参考值（mm）",formatted(job.reference));
+    field("绝对误差（mm）",formatted(job.abs_error));
+    field("相对误差",formatted(job.rel_error));
+    field("相对误差容限",formatted(job.rtol));
+  }
+  field("计算参数","L " + p.length + " mm · A " + p.area + " mm² · E " + p.young + " MPa · F " + p.force + " N");
+  field("线程数",job.threads);
+  field("超时（秒）",job.timeout_sec);
+  field("优先级",job.priority);
+  field("执行次数",job.attempt);
+  field("创建时间",stamp(job.created_at));
+  field("开始时间",stamp(job.started_at));
+  field("结束时间",stamp(job.ended_at));
+  field("环境版本",job.version);
+  field("输出目录",job.folder,"mono");
+  const log = eng("log"), value = job.log || "—";
+  if (value !== log.textContent) {
+    const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+    log.textContent = value;
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+}
+async function showJob(id) {
+  if (!id) return;
+  const seq = ++detailSeq;
+  if (id !== selected) {
+    selected = id;
+    selectedJob = null;
+    resetCancel();
+    eng("detail").hidden = true;
+    renderJobs();
+  }
+  try {
+    const data = await request("/" + encodeURIComponent(id));
+    if (seq !== detailSeq) return;
+    if (data.id !== id) throw new Error("任务编号不匹配，请刷新。");
+    renderJob(data);
+  } catch (e) {
+    if (seq !== detailSeq) return;
+    if (!selectedJob) eng("status").textContent = e.message;
+    else eng("detail-status").textContent = e.message;
+  }
+}
+async function refresh(preferred = "", preferredStudy = "") {
+  if (posting) return;
+  const seq = ++listSeq;
+  loading = true;
+  try {
+    const data = await request();
+    if (seq !== listSeq) return;
+    eng("status").textContent = "";
+    updateEngines(data.engines);
+    eng("cap").textContent = data.limits.threads;
+    eng("parallel").textContent = data.limits.parallel;
+    jobs = data.jobs.filter(j => !j.case_id);
+    const names = [...new Set(jobs.map(j => j.project))];
+    const projects = eng("projects"), key = JSON.stringify(names);
+    if (key !== projects.renderKey) {
+      projects.renderKey = key;
+      projects.replaceChildren(...names.map(name => { const o = text("option","","",true); o.value = name; return o; }));
+    }
+    renderJobs();
+    await Promise.all([refreshStudies(preferredStudy),showJob(preferred || selected || jobs[0]?.id)]);
+  } catch (e) {
+    if (seq === listSeq) eng("status").textContent = e.message;
+  } finally { if (seq === listSeq) loading = false; }
+}
+function lock(on) {
+  posting = on;
+  if (on) { listSeq++; detailSeq++; studySeq++; loading = false; }
+  for (const id of ["fields","cancel","refresh","retry","study"]) eng(id).disabled = on;
+}
+function message(value,good = false) {
+  eng("message").textContent = value;
+  eng("message").className = good ? "ok" : "bad";
+}
+eng("engine").onchange = () => { eng("submit").disabled = !engines[eng("engine").value]?.available; };
+eng("study").onchange = () => showStudy(eng("study").value);
+eng("mode").onchange = () => {
+  eng("sweep").disabled = eng("sweep").hidden = !sweeping();
+  eng("single").hidden = sweeping();
+  eng("submit").textContent = sweeping() ? "提交参数扫描" : "提交计算";
+  estimate();
+};
+eng("form").oninput = () => { estimate(); message(""); };
+eng("form").onsubmit = async e => {
+  e.preventDefault();
+  if (posting || !eng("form").reportValidity()) return;
+  const body = {project:eng("project").value.trim(),engine:eng("engine").value,params:params(),
+    threads:eng("threads").valueAsNumber,timeout_sec:eng("timeout").valueAsNumber,priority:eng("priority").valueAsNumber};
+  if (!body.project) return message("请填写项目名称");
+  if (!engines[body.engine]?.available) return message("请选择可用的执行器");
+  if (numbers.some(k => !Number.isFinite(body.params[k]) || body.params[k] <= 0))
+    return message("长度、截面积、弹性模量和拉力必须为正数");
+  const scan = sweeping();
+  if (scan) {
+    try { body.axes = sweepAxes().axes; }
+    catch (err) { return message(err.message); }
+    body.rtol = eng("rtol").valueAsNumber;
+    body.retries = eng("retries").valueAsNumber;
+  }
+  lock(true);
+  let result;
+  try {
+    result = await (scan ? studyRequest("",body) : request("",body));
+    message(scan ? "参数扫描已提交" : "计算任务已提交",true);
+  } catch (err) { message(err.message); return; }
+  finally { lock(false); }
+  if (scan) await refresh("",result.id);
+  else await refresh(result.id);
+};
+eng("retry").onclick = async () => {
+  if (posting || !canRetry(selectedJob) || selectedJob.id !== selected) return;
+  const original = selectedJob;
+  lock(true);
+  let result;
+  try {
+    result = await request("/" + encodeURIComponent(original.id) + "/retry",{});
+    original.can_retry = false;
+    if (original === selectedJob) eng("retry").hidden = true;
+  } catch (err) { eng("status").textContent = err.message; return; }
+  finally { lock(false); }
+  await refresh(result.id,result.study_id);
+};
+eng("cancel").onclick = async () => {
+  if (posting || !canCancel(selectedJob) || selectedJob.id !== selected) return;
+  if (armed !== selected) {
+    armed = selected;
+    eng("cancel").textContent = "再次点击确认取消";
+    armTimer = setTimeout(resetCancel,5000);
+    return;
+  }
+  const id = selected;
+  resetCancel();
+  lock(true);
+  try {
+    await request("/" + encodeURIComponent(id) + "/cancel",{});
+  } catch (err) { eng("status").textContent = err.message; return; }
+  finally { lock(false); }
+  await refresh();
+};
+eng("refresh").onclick = () => refresh();
+eng("mode").onchange();
+refresh();
+setInterval(() => { if (!document.hidden && !posting && !loading) refresh(); },5000);
+</script>
+</body>
+</html>

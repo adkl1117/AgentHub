@@ -1,4 +1,5 @@
 # 追加到 %USERPROFILE%\.codex\config.toml 末尾（不要覆盖原文件）
+# 仅用 Codex 时只需下方 [mcp_servers.agenthub] 段。已有同名段时合并字段，避免重复定义。
 
 [mcp_servers.agenthub]
 url = "http://127.0.0.1:8765/mcp"

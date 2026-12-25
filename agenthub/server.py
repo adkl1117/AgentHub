@@ -241,6 +241,13 @@ class Hub:
         self.running_cli: set[str] = set()   # 命令行子进程这一轮还没结束的 call_id
         self.recover_after_restart()
         self.collab = Projects(self, REPO_ROOT / "config" / "teams.json")
+        from .engineering import Engineering
+        self.engineering = Engineering(self)
+        self.portfolio = self.engineering.portfolio
+        from .research import Research
+        self.research = Research(self)
+        from .series import Series
+        self.series = Series(self)
         self._last_expire = 0.0
         self.expire_stale()
 
@@ -680,7 +687,9 @@ class Hub:
             rows.append(self._member_row(member))
         rows.extend(self._member_row(a) for a in members)
         result = {"team": rows}
-        if any(a["agent_id"] and a["tokens"] is None for a in rows):
+        if c.get("tokens_source") != "not_started" and (
+                any(a["agent_id"] and a["tokens"] is None for a in rows)
+                or (c.get("ended_at") and (self.store.agent(c["callee_id"]) or {}).get("tokens") is None)):
             result["tokens_partial"] = True
         return result
 
@@ -691,6 +700,14 @@ class Hub:
 
     def _call_extras(self, c: dict) -> dict:
         r: dict[str, Any] = {}
+        if c.get("tokens_partial"):
+            r["tokens_partial"] = True
+        if c.get("prior_call_id"):
+            r.update(prior_call_id=c["prior_call_id"], reworks=c["reworks"])
+        if c["status"] == "done":
+            r["decision"] = c.get("decision", "pending")
+            if c.get("acceptance_note"):
+                r["acceptance_note"] = c["acceptance_note"]
         if c.get("team"):
             r.update(self._team_result(c))
         if c.get("model"):
@@ -717,7 +734,7 @@ class Hub:
                    grant_write: bool = False, model: str = "",
                    write_paths: list[str] | None = None, effort: str = "",
                    requires: list[str] | None = None, team: list[dict] | None = None,
-                   resume_call_id: str = "") -> dict:
+                   resume_call_id: str = "", rework_of: str = "") -> dict:
         """grant_write 只由自动化中台按规则传入（规则 mode=pr，且 cwd 是工单的 worktree）。
         其它 write=True 的调用：开了全局开关 AGENTHUB_ALLOW_WRITE 就直接写；否则先挂在控制台
         「待你决定」里，等用户对这一个请求选 允许写入 / 只读运行 / 拒绝。"""
@@ -784,9 +801,18 @@ class Hub:
             model, effort = old_model, old_effort
             if not self.store.session_available(old):
                 return {"error": "会话正在使用或原调用不是最新一次调用"}
+        if old and old.get("decision") == "changes" and not rework_of:
+            rework_of = resume_call_id
+        if rework_of:
+            prior = self.store.call(rework_of)
+            if (not prior or prior["caller_id"] != caller_id or prior["status"] != "done"
+                    or (resume_call_id and rework_of != resume_call_id)):
+                return {"error": "返工需同一发起者的已完成调用，续跑时须与原调用一致"}
         sub = self.store.register(platform, _clip(responsibility, 200), role="sub",
                                   parent_id=caller_id, status="waiting")
         call_id = self.store.start_call(caller_id, sub["id"], platform, sub["responsibility"], old)
+        if rework_of:
+            self.store.link_rework(call_id, rework_of)
         self.store.set_status(caller_id, "waiting", note=f"等待 {sub['id']}")
         self.store.update_call(call_id, cwd=cwd, team=json.dumps(team, ensure_ascii=False) if team else None)
         if write:
@@ -945,7 +971,9 @@ class Hub:
     async def _ask_write(self, job: tuple) -> None:
         """等用户对这一个请求做决定，再按决定启动（或直接结束）。"""
         call_id, sub_id, caller_id, platform, task, cwd, timeout_s, model = job
-        req = self.write_requests[call_id]
+        req = self.write_requests.get(call_id)
+        if not req:  # 用户在事件循环启动审批协程之前已取消
+            return
         try:
             await asyncio.wait_for(req["event"].wait(), timeout=self.WRITE_ASK_SEC)
         except asyncio.TimeoutError:
@@ -974,8 +1002,8 @@ class Hub:
                else f"等了 {self.WRITE_ASK_SEC // 60} 分钟没人授权写权限，子 agent 没有启动")
         try:
             self.running_cli.discard(call_id)
-            self.store.update_call(call_id, resumed_from=None, session_id=None)
-            self._finish_call(call_id, "failed", why, why, None)
+            self.store.update_call(call_id, resumed_from=None, session_id=None, tokens_source="not_started")
+            self._finish_call(call_id, "failed", why, why, 0)
             self.store.set_status(sub_id, "failed", note=why, summary=why)
             caller = self.store.agent(caller_id)
             if caller and caller["status"] == "waiting":
@@ -1153,19 +1181,26 @@ class Hub:
                     self.store._x("UPDATE agents SET tokens=? WHERE id=?", (leader, sub_id))
                 usage = [leader] + [a["tokens"] for a in self.store.team_members(sub_id)]
                 tokens = sum(n for n in usage if n is not None) if any(n is not None for n in usage) else None
+                self.store.update_call(call_id, tokens_partial=res.tokens is None or None in usage)
             elif self.specs[platform].get("tokens_cumulative"):
                 base = c["session_tokens_base"]
                 tokens = prev
                 # 换会话、缺数或回退时保留已确认用量，但不能再用旧累计值跨调用续跑。
-                changed = session and res.session_id and session != res.session_id
+                # 同一会话之后给出有效累计值，可补齐中间缺数。换会话后新累计值再大也无法补齐。
+                changed = c.get("tokens_source") == "prior_session" or (
+                    session and res.session_id and session != res.session_id)
                 if not changed and res.tokens is not None and res.tokens >= max(
                         c["session_tokens"] or 0, base + (prev or 0)):
                     tokens = res.tokens - base
-                    self.store.update_call(call_id, session_tokens=res.tokens)
+                    self.store.update_call(call_id, session_tokens=res.tokens, tokens_partial=False)
                 else:
-                    self.store.update_call(call_id, session_tokens=None)
+                    self.store.update_call(call_id, session_tokens=None, tokens_partial=True,
+                                           tokens_source="prior_session" if changed else c.get("tokens_source"))
             else:
                 tokens = res.tokens if prev is None else prev + (res.tokens or 0)
+                # 非累计平台后续只上报本轮用量，无法补回缺失的轮次。
+                if res.tokens is None:
+                    self.store.update_call(call_id, tokens_partial=True)
             output = res.output
             if resume_session and c.get("output"):   # 续跑：保留提问那轮的输出，完整过程都在
                 output = f"{c['output']}\n\n{RESUME_SEP}\n\n{res.output}"
@@ -1542,15 +1577,28 @@ def build_server(hub: Hub) -> MCPServer:
                           "（可能被改成只读或拒绝），照常用 hub_result 等结果。"
                           "write=true 时用 write_paths 写明可改的文件/目录（相对 cwd 或绝对路径，缺省为整个 cwd）；"
                           "和进行中调用的写入范围重叠会被拒绝，越界改动会被记录并通知你。"
-                          "返工或复审同一件事时传 resume_call_id=上一轮 call_id，接着原会话做，task 只写新要求；接不上会报错，改为新开。")
+                          "返工可传 rework_of 关联上一轮。传 resume_call_id 复用会话时 task 只写新要求。")
     async def hub_call(caller_id: str, platform: str, responsibility: str, task: str, cwd: str,
                        write: bool = False, timeout_min: int = 10, model: str = "",
                        write_paths: list[str] | None = None, effort: str = "",
                        requires: list[str] | None = None, team: list[dict] | None = None,
-                       resume_call_id: str = "") -> dict:
+                       resume_call_id: str = "", rework_of: str = "") -> dict:
         return await hub.call(caller_id, platform, responsibility, task, cwd, write, timeout_min,
                               model=model, write_paths=write_paths, effort=effort, requires=requires, team=team,
-                              resume_call_id=resume_call_id)
+                              resume_call_id=resume_call_id, rework_of=rework_of)
+
+    @mcp.tool(description="由发起者标记交付质量。accepted/changes/rejected，退回或拒绝须说明原因。不能批准写入或合并。")
+    def hub_acceptance(caller_id: str, call_id: str, decision: str, note: str = "") -> dict:
+        call = hub.store.call(call_id)
+        if not caller_id or not call or call["caller_id"] != caller_id:
+            return {"error": "只有原发起者可以验收"}
+        return hub.store.record_acceptance(call_id, decision, note, by=caller_id)
+
+    @mcp.tool(description="按平台、模型和推理强度汇总验收、返工、用量和耗时。")
+    def hub_quality(days: int = 30) -> dict:
+        result = hub.store.quality(days)
+        result.pop("recent", None)
+        return result
 
     @mcp.tool(description="预检平台环境：check 留空跑平台配置的预检；check=一条命令则在该平台同样的只读沙箱里试跑它。"
                           "返回 ok/exit_code/output。派活前不确定能力（matlab、网络等）时用。")
@@ -1625,6 +1673,10 @@ def build_server(hub: Hub) -> MCPServer:
     async def flow_page(request: Request) -> Response:
         return FileResponse(WEB_DIR / "flow.html", headers=NO_CACHE)
 
+    @mcp.custom_route("/handoff", methods=["GET"], include_in_schema=False)
+    async def handoff_page(request: Request) -> Response:
+        return FileResponse(WEB_DIR / "handoff.html", headers=NO_CACHE)
+
     @mcp.custom_route("/api/flows", methods=["GET"], include_in_schema=False)
     async def flows(request: Request) -> Response:
         return JSONResponse(hub.auto.flows())
@@ -1634,7 +1686,7 @@ def build_server(hub: Hub) -> MCPServer:
         return JSONResponse({"ok": True, "pid": os.getpid(), "python": sys.executable,
                              "code_dir": str(REPO_ROOT), "db": str(hub.s.db_path),
                              "port": hub.s.port, "started_at": hub.started_at,
-                             "version": __version__})
+                             "version": __version__, "max_concurrent": hub.s.max_concurrent})
 
     @mcp.custom_route("/api/costs", methods=["GET"], include_in_schema=False)
     async def costs(request: Request) -> Response:
@@ -1709,6 +1761,35 @@ def build_server(hub: Hub) -> MCPServer:
     def _reply(r: dict) -> Response:
         return JSONResponse(r, status_code=400 if "error" in r else 200)
 
+    from . import lab_api
+    lab_api.register(mcp, hub, _json_body)
+    from . import planner, series, results
+    results.register(mcp, hub)
+    planner.register(mcp, hub, _json_body)
+    series.register(mcp, hub, _json_body)
+
+    @mcp.custom_route("/api/quality", methods=["GET"], include_in_schema=False)
+    async def quality(request: Request) -> Response:
+        return _reply(hub.store.quality(request.query_params.get("days", "30")))
+
+    @mcp.custom_route("/api/calls/{id}/acceptance", methods=["GET", "POST"], include_in_schema=False)
+    async def acceptance(request: Request) -> Response:
+        call_id = request.path_params["id"]
+        if request.method == "GET":
+            return _reply(hub.store.acceptance_history(call_id))
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(hub.store.record_acceptance(call_id, body.get("decision"), body.get("note", "")))
+
+    @mcp.custom_route("/api/collab/preview", methods=["POST"], include_in_schema=False)
+    async def project_preview(request: Request) -> Response:
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(hub.collab.preview(body.get("cwd"), body.get("roles"), body.get("template", ""),
+                                         body.get("policy")))
+
     @mcp.custom_route("/api/collab/templates", methods=["GET"], include_in_schema=False)
     async def collab_templates(request: Request) -> Response:
         try:
@@ -1725,7 +1806,24 @@ def build_server(hub: Hub) -> MCPServer:
         if body is None:
             return JSONResponse({"error": "forbidden"}, status_code=403)
         return _reply(await hub.collab.start(body.get("title"), body.get("goal"), body.get("cwd"),
-                                             roles=body.get("roles"), template=body.get("template", ""), by="console"))
+                                             roles=body.get("roles"), template=body.get("template", ""), by="console",
+                                             policy=body.get("policy")))
+
+    @mcp.custom_route("/api/handoffs", methods=["GET"], include_in_schema=False)
+    async def handoffs(request: Request) -> Response:
+        query = request.query_params
+        return _reply(hub.collab.journal.index(query.get("root", ""), query.get("head", "")))
+
+    @mcp.custom_route("/api/collab/{id}/handoff", methods=["GET", "POST"], include_in_schema=False)
+    async def handoff(request: Request) -> Response:
+        pid = request.path_params["id"]
+        if request.method == "GET":
+            return _reply(await asyncio.to_thread(hub.collab.handoff, pid))
+        body = await _json_body(request)
+        if body is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return _reply(hub.collab.add_handoff(pid, body.get("kind"), body.get("summary"),
+                                            body.get("reason", ""), body.get("artifacts")))
 
     @mcp.custom_route("/api/collab/{id}/{action}", methods=["POST"], include_in_schema=False)
     async def collab_action(request: Request) -> Response:
@@ -1733,6 +1831,8 @@ def build_server(hub: Hub) -> MCPServer:
         if body is None:
             return JSONResponse({"error": "forbidden"}, status_code=403)
         pid, action = request.path_params["id"], request.path_params["action"]
+        if action == "recover":
+            return _reply(await hub.collab.recover(pid, body.get("action"), body.get("revision")))
         role, reply = body.get("role", ""), body.get("reply", "")
         if not isinstance(role, str) or not isinstance(reply, str):
             return _reply({"error": "角色和答复必须为字符串"})
@@ -1740,6 +1840,8 @@ def build_server(hub: Hub) -> MCPServer:
             return _reply(await hub.collab.answer(pid, role, reply))
         if action == "retry":
             return _reply(await hub.collab.retry(pid, body.get("note", "")))
+        if action == "budget":
+            return _reply(await hub.collab.increase_budget(pid, body.get("token_budget")))
         if action == "accept":
             return _reply(await hub.collab.accept(pid, role))
         if action == "cancel":
@@ -1839,18 +1941,42 @@ def build_server(hub: Hub) -> MCPServer:
             return result
         return await hub.collab.brief(result["project_id"])
 
-    @mcp.tool(description="发起合作项目，template 和 roles 二选一。见 agenthub-project skill。")
+    @mcp.tool(description="预览合作项目，不派活。policy 支持 mode=economy/balanced/performance、complexity=simple/medium/complex、max_concurrent=1..5、token_budget、reuse_session、node_review（默认 false，每节点由高一档 Codex 只读审查，最多两轮，仅审查者放行）。")
+    def hub_project_preview(cwd: str, template: str = "", roles: list[dict] | None = None,
+                            policy: dict | None = None) -> dict:
+        return hub.collab.preview(cwd, roles, template, policy)
+
+    @mcp.tool(description="发起合作项目，template 和 roles 二选一。传 policy={} 开启自适应策略，参数见 hub_project_preview。")
     async def hub_project_start(caller_id: str, title: str, goal: str, cwd: str,
-                                template: str = "", roles: list[dict] | None = None) -> dict:
+                                template: str = "", roles: list[dict] | None = None,
+                                policy: dict | None = None) -> dict:
         if not caller_id:
             return {"error": "请先 hub_register"}
-        return await project_brief(await hub.collab.start(title, goal, cwd, roles, template, caller_id))
+        return await project_brief(await hub.collab.start(title, goal, cwd, roles, template, caller_id,
+                                                          policy=policy))
 
     @mcp.tool(description="查看合作项目摘要，可等待项目进展。")
     async def hub_project(project_id: str, wait_sec: int = 0) -> dict:
         return await hub.collab.brief(project_id, wait_sec)
 
-    @mcp.tool(description="发起者重试合作项目，可附返工意见。")
+    @mcp.tool(description="按仓库根目录和完整 Git 提交号筛选项目交接记录。省略筛选时列出全部合作项目。")
+    def hub_handoffs(root: str = "", head: str = "") -> dict:
+        return hub.collab.journal.index(root, head)
+
+    @mcp.tool(description="查看项目交接摘要、决策、产物状态及中断恢复预览，不派发任务。")
+    def hub_project_handoff(project_id: str) -> dict:
+        return hub.collab.handoff(project_id)
+
+    @mcp.tool(description="发起者追加 decision 或 handoff，决策须附 reason，artifacts 为工作区相对文件路径。")
+    def hub_project_record(caller_id: str, project_id: str, kind: str, summary: str,
+                           reason: str = "", artifacts: list[str] | None = None) -> dict:
+        return hub.collab.add_handoff(project_id, kind, summary, reason, artifacts, caller_id)
+
+    @mcp.tool(description="依据最新交接预览的 revision 恢复中断项目。resume 保留已核实交付，redispatch 额外重派失效节点和下游。")
+    async def hub_project_recover(caller_id: str, project_id: str, action: str, revision: str) -> dict:
+        return await project_brief(await hub.collab.recover(project_id, action, revision, caller_id))
+
+    @mcp.tool(description="发起者重试合作项目，可附返工意见。中断项目应先查看 hub_project_handoff。")
     async def hub_project_retry(caller_id: str, project_id: str, note: str = "") -> dict:
         return await project_brief(await hub.collab.retry(project_id, note, caller_id))
 
@@ -1878,6 +2004,12 @@ def build_app(hub: Hub):
                 msg = await receive()
                 if msg.get("type") == "lifespan.startup":
                     hub.auto.start()
+                    hub.portfolio.start()
+                elif msg["type"] == "lifespan.shutdown":
+                    await hub.research.close()
+                    await hub.series.close()
+                    await hub.engineering.close()
+                    await hub.portfolio.close()
                 return msg
             await app(scope, rcv, send)
             return
@@ -1926,12 +2058,15 @@ def main() -> None:
     p = argparse.ArgumentParser(description="AgentHub 本地服务")
     p.add_argument("--port", type=int)
     p.add_argument("--home", help="数据目录，默认 D:\\AgentHub")
+    p.add_argument("--max-concurrent", type=int, choices=range(1, 6), help="全局 CLI 并发上限，默认 5")
     args = p.parse_args()
     s = Settings()
     if args.home:
         s.home = Path(args.home)
     if args.port:
         s.port = args.port
+    if args.max_concurrent:
+        s.max_concurrent = args.max_concurrent
     s.log_dir.mkdir(parents=True, exist_ok=True)
     # 先拿单实例锁，再查端口，最后用独占 socket 启动（避开 Windows 上 SO_REUSEADDR 的端口共享）
     try:

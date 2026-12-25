@@ -1,0 +1,16 @@
+{
+  "matlab": {
+    "executable": "C:/Program Files/MATLAB/R2025b/bin/matlab.exe"
+  },
+  "kratos": {
+    "executable": "C:/Solvers/Kratos/venv/Scripts/python.exe"
+  },
+  "freecad": {
+    "executable": "C:/Program Files/FreeCAD 1.1/bin/python.exe"
+  },
+  "custom_python": {
+    "label": "本地轴向杆脚本",
+    "executable": "C:/Solvers/venv/Scripts/python.exe",
+    "script": "C:/Solvers/scripts/axial_bar.py"
+  }
+}
